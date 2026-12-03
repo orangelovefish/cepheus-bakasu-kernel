@@ -245,14 +245,32 @@ jobs:
           export PATH="$TC_DIR/bin:$PATH"
           export CROSS_COMPILE=aarch64-linux-gnu-
           export CROSS_COMPILE_ARM32=arm-linux-gnueabi-
-          echo "===== scripts prepare ====="
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 scripts prepare 2>&1 | tail -8
-          echo "===== BakaSU objects (-k) ====="
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 -k -j"$(nproc)" drivers/kernelsu/ 2>&1 | tail -40
-          echo "===== hook check log ====="
-          touch drivers/kernelsu/Kbuild
-          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 -k drivers/kernelsu/ 2>&1 \
-            | grep -E 'manual_hook|symbol_export|KERNEL_TYPE|version (code|name)|error' || true
+          MK="make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1"
+
+          echo "===== 1/4 scripts prepare ====="
+          $MK scripts prepare 2>&1 | tail -6
+
+          echo "===== 2/4 generated headers (utsrelease + autoconf) ====="
+          $MK prepare 2>&1 | tail -6
+
+          echo "===== 3/4 selinux flask.h / av_permissions.h ====="
+          $MK -j"$(nproc)" security/selinux/ 2>&1 | tail -10
+          test -f out/security/selinux/flask.h || { echo "::error::flask.h not generated"; exit 1; }
+          echo "flask.h OK: $(wc -l < out/security/selinux/flask.h) lines"
+
+          echo "===== 4/4 BakaSU objects (-k, expect failures only for missing deps) ====="
+          $MK -k -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee /tmp/ksu-precheck.log | tail -30
+
+          echo "===== BakaSU hook / version check output ====="
+          grep -E 'manual_hook|symbol_export|KERNEL_TYPE|version (code|name)|KERNEL_VERSION' /tmp/ksu-precheck.log | head -40 || true
+
+          echo "===== hard failure scan ====="
+          if grep -qE 'You should integrate|You lost .* hook|is incompatible hook|Unsupported hook method' /tmp/ksu-precheck.log; then
+            echo "::error::BakaSU hook check failed"
+            grep -nE 'You should integrate|You lost .* hook|is incompatible hook|Unsupported hook method' /tmp/ksu-precheck.log | head -10
+            exit 1
+          fi
+          echo "hook checks clean"
 
       - name: '12. Build kernel Image'
         shell: bash
@@ -266,7 +284,19 @@ jobs:
           echo "clang: $(command -v clang)"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" \
             KCFLAGS="$EXTRA" Image 2>&1 | tee ../build.log | tail -40
-          echo "===== make finished ====="
+          rc=${PIPESTATUS[0]}
+          echo "===== make exit status: $rc ====="
+          if [ "$rc" -ne 0 ]; then
+            echo "::group::first 60 error lines"
+            grep -nE 'error:|fatal error|Error [0-9]' ../build.log | head -60 || true
+            echo "::endgroup::"
+            echo "::group::BakaSU hook diagnostics"
+            grep -nE 'You should integrate|You lost|is incompatible|Unsupported hook method|manual_hook|symbol_export' ../build.log | head -40 || true
+            echo "::endgroup::"
+            echo "::error::kernel build failed with status $rc"
+            exit "$rc"
+          fi
+          echo "===== build OK ====="
 
       - name: '13. Collect kernel artifacts'
         shell: bash

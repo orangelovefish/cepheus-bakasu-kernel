@@ -293,19 +293,38 @@ jobs:
           test -f out/security/selinux/flask.h || { echo "::error::flask.h not generated"; exit 1; }
           echo "flask.h OK: $(wc -l < out/security/selinux/flask.h) lines"
 
-          echo "===== 4/4 BakaSU objects (-k, expect failures only for missing deps) ====="
-          $MK -k -j"$(nproc)" drivers/kernelsu/ 2>&1 | tee /tmp/ksu-precheck.log | tail -30
+          echo "===== 4/4 BakaSU objects (-k) ====="
+          set +e
+          $MK -k -j"$(nproc)" drivers/kernelsu/ > /tmp/ksu-precheck.log 2>&1
+          ksu_rc=$?
+          set -e
+          echo "kernelsu target exit=$ksu_rc"
 
           echo "===== BakaSU hook / version check output ====="
-          grep -E 'manual_hook|symbol_export|KERNEL_TYPE|version (code|name)|KERNEL_VERSION' /tmp/ksu-precheck.log | head -40 || true
+          grep -E 'manual_hook|symbol_export|KERNEL_TYPE|version (code|name)|KERNEL_VERSION|BakaSU' /tmp/ksu-precheck.log | head -40 || true
+
+          echo "===== compile diagnostics ====="
+          if grep -qE 'error:|fatal error|Error [0-9]' /tmp/ksu-precheck.log; then
+            echo "::group::error lines"
+            grep -nE 'error:|fatal error|Error [0-9]' /tmp/ksu-precheck.log | head -40
+            echo "::endgroup::"
+            echo "::group::context around first error"
+            awk '/error:|fatal error/ { if (!shown) { for (i=NR-12; i<=NR+6; i++) want[i]=1; shown=1 } } { buf[NR]=$0 } END { for (i in want) if (i>0 && buf[i] != "") print i": "buf[i] }' /tmp/ksu-precheck.log | sort -n | head -40
+            echo "::endgroup::"
+          fi
 
           echo "===== hard failure scan ====="
           if grep -qE 'You should integrate|You lost .* hook|is incompatible hook|Unsupported hook method' /tmp/ksu-precheck.log; then
-            echo "::error::BakaSU hook check failed"
+            echo "::error::BakaSU hook check rejected the tree"
             grep -nE 'You should integrate|You lost .* hook|is incompatible hook|Unsupported hook method' /tmp/ksu-precheck.log | head -10
             exit 1
           fi
-          echo "hook checks clean"
+
+          if [ "$ksu_rc" -ne 0 ]; then
+            echo "::error::BakaSU objects failed to compile (exit $ksu_rc), see diagnostics above"
+            exit 1
+          fi
+          echo "hook checks clean, BakaSU objects built"
 
       - name: '12. Build kernel Image'
         shell: bash

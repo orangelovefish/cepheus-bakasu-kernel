@@ -95,14 +95,49 @@ jobs:
           set -euo pipefail
           TC="$HOME/toolchains/aosp"
           mkdir -p "$HOME/toolchains"
+
+          fetch_tc() {
+            local url="$1" out="$2" try
+            for try in 1 2 3 4 5; do
+              echo "--- attempt $try: $url"
+              rm -f "$out"
+              if curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
+                   --connect-timeout 30 --max-time 900 --speed-time 60 --speed-limit 1024 \
+                   -o "$out" "$url"; then
+                # verify the gzip stream is complete before trusting it
+                if gzip -t "$out" 2>/dev/null; then
+                  echo "download verified: $(stat -c%s "$out") bytes"
+                  return 0
+                fi
+                echo "::warning::gzip integrity check failed (truncated download)"
+              else
+                echo "::warning::curl failed (exit $?)"
+              fi
+              sleep $((try * 5))
+            done
+            return 1
+          }
+
           if [ ! -x "$TC/bin/clang" ]; then
-            curl -fSL --retry 3 --retry-delay 5 --connect-timeout 30 \
-              -o "$RUNNER_TEMP/clang.tar.gz" "$AOSP_CLANG_URL"
-            mkdir -p "$TC"
-            tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$TC"
+            if fetch_tc "$AOSP_CLANG_URL" "$RUNNER_TEMP/clang.tar.gz"; then
+              mkdir -p "$TC"
+              tar -xzf "$RUNNER_TEMP/clang.tar.gz" -C "$TC"
+            else
+              echo "::warning::AOSP clang r530567 unavailable, falling back to apt clang"
+              sudo apt-get install -y -qq --no-install-recommends clang lld llvm \
+                gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi || true
+              TC="/usr"
+            fi
           fi
-          "$TC/bin/clang" --version
-          echo "TC_DIR=$TC" >> "$GITHUB_ENV"
+
+          if [ -x "$TC/bin/clang" ]; then
+            echo "TC_DIR=$TC" >> "$GITHUB_ENV"
+            "$TC/bin/clang" --version
+          else
+            echo "::error::no usable clang toolchain"
+            exit 1
+          fi
+          rm -f "$RUNNER_TEMP/clang.tar.gz"
 
       - name: '6. Shallow-clone kernel source'
         shell: bash

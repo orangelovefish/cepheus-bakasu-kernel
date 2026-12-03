@@ -81,17 +81,32 @@ if grep -q 'ksu_handle_post_execveat' "$E"; then
 else
     echo "== fs/exec.c: moving execve hooks into __do_execve_file"
 
-    # 2a. 声明 post hook：插在 execveat 声明块结束之后
+    # 2a. 声明 post hook：插在 include 区之后（必须早于 __do_execve_file 使用处）
     awk '
-    /^extern int ksu_handle_execveat\(int \*fd, struct filename \*\*filename_ptr,/ { prep = 1 }
-    prep && /void \*argv, void \*envp, int \*flags\);$/ && !decl_done {
+    !decl_done && /^#include <linux\/binfmts.h>$/ {
         print
+        print ""
+        print "#ifdef CONFIG_KSU"
+        print "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,"
+        print "\t\t\t\tvoid *argv, void *envp, int *flags);"
         print "extern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,"
         print "\t\t\t\tvoid *argv, void *envp, int *flags, int *retval);"
+        print "#endif"
         decl_done = 1
-        prep = 0
         next
     }
+    { print }
+    ' "$E" > "$E.new"
+    mv "$E.new" "$E"
+
+    # 2a2. 删除文件后段重复的旧 execveat 声明块（锚点: 紧跟 do_execve_file 之后）
+    awk '
+    BEGIN { st = 0 }
+    st == 0 && /^int do_execve_file\(struct file \*file, void \*__argv, void \*__envp\)$/ { st = 1; print; next }
+    st == 1 && /^}$/ { st = 2; print; next }
+    st == 2 && /^#ifdef CONFIG_KSU$/ { st = 3; next }
+    st == 3 && /^#endif$/ { st = 0; next }
+    st == 3 { next }
     { print }
     ' "$E" > "$E.new"
     mv "$E.new" "$E"

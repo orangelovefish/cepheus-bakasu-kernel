@@ -240,6 +240,9 @@ jobs:
           # commit locally so scripts/setlocalversion sees a clean tree
           git add -A -- ':!out' >/dev/null 2>&1 || git add -A
           git -c user.name=ci -c user.email=ci@local commit -q -m "ci: bakasu integration" || true
+          # empty .scmversion => setlocalversion returns nothing, so no "+"
+          # suffix from "not exactly at a tag" (tree is clean, just untagged)
+          : > .scmversion
           echo "--- git status (must be clean) ---"
           git status --porcelain | head -10 || true
           echo "--- scm_version --short (must be empty) ---"

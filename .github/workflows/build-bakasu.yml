@@ -227,6 +227,26 @@ jobs:
           echo "=========== resolved options ==========="
           grep -E '^CONFIG_(KSU|BPF|CGROUP_BPF|KALLSYMS|SECCOMP|ANDROID_BINDER|SECURITY_SELINUX|KERNEL_GZIP|BUILD_ARM64)' out/.config | sort
 
+      - name: '9.5 Freeze source tree (kill the -dirty "+" in the version string)'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd kernel
+          # out/ holds thousands of generated files; keep it out of status
+          printf '%s\n' 'out/' '*.rej' '*.orig' >> .git/info/exclude
+          # the BakaSU symlink target lives outside this repo
+          printf '%s\n' 'drivers/kernelsu' >> .git/info/exclude
+          rm -rf out/drivers/kernelsu 2>/dev/null || true
+          # commit locally so scripts/setlocalversion sees a clean tree
+          git add -A -- ':!out' >/dev/null 2>&1 || git add -A
+          git -c user.name=ci -c user.email=ci@local commit -q -m "ci: bakasu integration" || true
+          echo "--- git status (must be clean) ---"
+          git status --porcelain | head -10 || true
+          echo "--- scm_version --short (must be empty) ---"
+          sh scripts/setlocalversion --short 2>/dev/null | cat -A || true
+          echo "--- kernelrelease ---"
+          make --no-print-directory -s O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 kernelrelease
+
       - name: '10. HARD ASSERT: BakaSU active + A17 kernel support'
         shell: bash
         run: |
@@ -270,6 +290,17 @@ jobs:
             fail "SukiSU leftovers detected"
           fi
           echo "OK  clean"
+
+          echo "=== version string must not look self-built ==="
+          KR=$(make --no-print-directory -s O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 kernelrelease 2>/dev/null | tr -d '\r')
+          echo "kernelrelease = [$KR]"
+          case "$KR" in
+            *+) fail "version string has dirty '+' suffix: $KR" ;;
+          esac
+          case "$KR" in
+            4.14.357-openela) echo "OK  clean upstream-looking release" ;;
+            *) echo "::warning::release is $KR (expected 4.14.357-openela)" ;;
+          esac
           echo "KSU hard assertion passed" > "$RUNNER_TEMP/ksu-asserted"
 
       - name: '11. Fast pre-check (4.14 compatibility)'
@@ -385,7 +416,29 @@ jobs:
           [ -s "$OUT/Image.gz" ] || { echo "::error::Image.gz empty"; exit 1; }
           ls -lh "$OUT"
 
-      - name: '14. Verify BakaSU linked into the image'
+      - name: '14. Build Image-dtb (Xiaomi single-image boot layout)'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd kernel
+          BOOT=out/arch/arm64/boot
+          OUT="$GITHUB_WORKSPACE/artifacts"
+          if [ -n "$(ls -A $BOOT/dts/qcom 2>/dev/null | grep -E 'cepheus' || true)" ]; then
+            echo "cepheus dtb present, assembling Image-dtb"
+            if [ ! -f "$BOOT/Image.gz-dtb" ]; then
+              cat "$BOOT/Image.gz" "$BOOT"/dts/qcom/*cepheus*.dtb > "$BOOT/Image.gz-dtb" 2>/dev/null \
+                || cat "$BOOT/Image.gz" "$BOOT"/dts/qcom/cepheus*.dtb > "$BOOT/Image.gz-dtb"
+            fi
+            if [ -s "$BOOT/Image.gz-dtb" ]; then
+              cp "$BOOT/Image.gz-dtb" "$OUT/Image.gz-dtb"
+              echo "Image.gz-dtb = $(stat -c%s "$OUT/Image.gz-dtb") bytes"
+            fi
+          else
+            echo "no cepheus dtb built (DT_OVERLAY tree), keeping Image.gz only"
+          fi
+          ls -lh "$OUT"
+
+      - name: '15. Verify BakaSU linked into the image'
         shell: bash
         run: |
           set -euo pipefail
@@ -399,7 +452,7 @@ jobs:
           echo "--- Image.gz header ---"
           od -A x -t x1z -N 32 "$OUT/Image.gz"
 
-      - name: '15. Package AnyKernel3 zip'
+      - name: '16. Package AnyKernel3 zip'
         shell: bash
         run: |
           set -euo pipefail
@@ -419,7 +472,7 @@ jobs:
           unzip -l "$ZIP" | head -18
           cp "$ZIP" "$OUT/"
 
-      - name: '16. SHA256SUMS'
+      - name: '17. SHA256SUMS'
         shell: bash
         run: |
           set -euo pipefail
@@ -427,7 +480,7 @@ jobs:
           sha256sum *.zip Image.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: '17. Upload artifacts'
+      - name: '18. Upload artifacts'
         if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -444,7 +497,7 @@ jobs:
           if-no-files-found: warn
           retention-days: 30
 
-      - name: '18. Failure diagnostics'
+      - name: '19. Failure diagnostics'
         if: failure()
         shell: bash
         run: |
@@ -453,7 +506,7 @@ jobs:
           echo "########## build.log tail ##########"
           tail -100 build.log 2>/dev/null || true
 
-      - name: '19. Publish prerelease'
+      - name: '20. Publish prerelease'
         if: success()
         shell: bash
         env:
@@ -480,7 +533,7 @@ jobs:
             artifacts/*.zip artifacts/SHA256SUMS.txt artifacts/Image.gz
           echo "release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
 
-      - name: '20. Job summary'
+      - name: '21. Job summary'
         if: always()
         shell: bash
         run: |

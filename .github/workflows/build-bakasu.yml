@@ -288,8 +288,11 @@ jobs:
           echo "===== 2/4 generated headers (utsrelease + autoconf) ====="
           $MK prepare 2>&1 | tail -6
 
-          echo "===== 3/4 selinux flask.h / av_permissions.h ====="
-          $MK -j"$(nproc)" security/selinux/ 2>&1 | tail -10
+          echo "===== 3/4 generated headers + selinux flask.h ====="
+          $MK init/version.o 2>&1 | tail -4
+          test -f out/include/generated/compile.h || { echo "::error::compile.h not generated"; exit 1; }
+          echo "compile.h OK"
+          $MK -j"$(nproc)" security/selinux/ 2>&1 | tail -6
           test -f out/security/selinux/flask.h || { echo "::error::flask.h not generated"; exit 1; }
           echo "flask.h OK: $(wc -l < out/security/selinux/flask.h) lines"
 

@@ -230,6 +230,22 @@ jobs:
             || echo "::warning::override.config merge returned non-zero"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -5
 
+          # olddefconfig recomputes defaults and would turn IKCONFIG_PROC back
+          # on while IKCONFIG is selected, so the leak switches are re-forced
+          # after the merge and re-resolved once more.
+          echo "=========== force leak-sealing switches ==========="
+          for sw in IKCONFIG IKCONFIG_PROC DEBUG_INFO DEBUG_KERNEL; do
+            scripts/config --file out/.config --disable "$sw"
+          done
+          make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -3
+          for sw in IKCONFIG IKCONFIG_PROC DEBUG_INFO; do
+            if grep -q "^CONFIG_$sw=y" out/.config; then
+              echo "::error::CONFIG_$sw came back as =y after olddefconfig"
+              exit 1
+            fi
+            echo "OK  CONFIG_$sw = off"
+          done
+
           echo "=========== resolved options ==========="
           grep -E '^CONFIG_(KSU|BPF|CGROUP_BPF|KALLSYMS|SECCOMP|ANDROID_BINDER|SECURITY_SELINUX|KERNEL_GZIP|BUILD_ARM64|IKCONFIG|DEBUG_INFO)' out/.config | sort
 

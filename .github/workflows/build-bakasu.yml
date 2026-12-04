@@ -192,7 +192,8 @@ jobs:
           ls -l kernel/drivers/kernelsu
           test -f kernel/drivers/kernelsu/Kbuild
           test -f kernel/drivers/kernelsu/Kconfig
-          grep -q 'BakaSU' kernel/drivers/kernelsu/Kbuild
+          # rc3 still carries the old project name (REPO_NAME := ReSukiSU)
+          grep -qE 'REPO_NAME := (BakaSU|ReSukiSU)' kernel/drivers/kernelsu/Kbuild
 
           echo "--- wire Kbuild/Kconfig ---"
           grep -q 'kernelsu' kernel/drivers/Makefile \
@@ -260,7 +261,8 @@ jobs:
           echo "=== BakaSU driver ==="
           [ -d drivers/kernelsu ] || fail "drivers/kernelsu missing"
           [ -f drivers/kernelsu/Kbuild ] || fail "drivers/kernelsu/Kbuild missing"
-          grep -q 'BakaSU' drivers/kernelsu/Kbuild || fail "drivers/kernelsu is not BakaSU"
+          grep -qE 'REPO_NAME := (BakaSU|ReSukiSU)' drivers/kernelsu/Kbuild \
+            || fail "drivers/kernelsu is not BakaSU/ReSukiSU"
           grep -q 'kernelsu' drivers/Makefile || fail "drivers/Makefile lacks kernelsu"
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || fail "drivers/Kconfig lacks kernelsu"
 

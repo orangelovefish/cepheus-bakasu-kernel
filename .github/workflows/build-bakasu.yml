@@ -316,6 +316,7 @@ jobs:
           assert_n CONFIG_KSU_MANUAL_HOOK
           assert_n CONFIG_KSU_TRACEPOINT_HOOK
           assert_n CONFIG_KSU_DEBUG
+          assert_n CONFIG_KSU_MULTI_MANAGER_SUPPORT
           assert_n CONFIG_KSU_SUSFS_SUS_MOUNT
           assert_n CONFIG_KSU_SUSFS_SUS_MEMFD
           assert_n CONFIG_KSU_SUSFS_ENABLE_LOG

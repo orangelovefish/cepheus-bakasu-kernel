@@ -133,6 +133,26 @@ if "bool susfs_is_avc_log_spoofing_enabled" not in avc:
 ino = read("security/inode.c")
 if "strchrnul(p, ',')" not in ino:
     errs.append("security/inode.c: lsm_read does not filter ksu")
+if "if (!lsm_names)" not in ino:
+    errs.append("security/inode.c: lsm_read lacks the NULL guard")
+if "n + (n ? 1 : 0) + len >= sizeof(tmp)" not in ino:
+    errs.append("security/inode.c: lsm_read separator bound is not checked")
+
+# ---- no dead stubs: the sdcard key must not be re-introduced ----------
+# BakaSU rc3 only mentions it inside a comment, so defining it would be an
+# unused static key invented purely to satisfy the linker.
+if "susfs_is_sdcard_android_data_not_decrypted" in read("fs/susfs.c"):
+    errs.append("fs/susfs.c: dead sdcard static key was re-introduced")
+
+# ---- fs/namespace.c --------------------------------------------------
+ns = read("fs/namespace.c")
+if "#include <linux/susfs_def.h>" not in ns:
+    errs.append("fs/namespace.c: susfs_def.h not included")
+# DEFAULT_KSU_MNT_ID is needed by the SUS_KSTAT helpers too, so the include
+# must sit under CONFIG_KSU_SUSFS, not under CONFIG_KSU_SUSFS_SUS_MOUNT.
+guard = ns.find("#include <linux/susfs_def.h>")
+if guard > 0 and "CONFIG_KSU_SUSFS_SUS_MOUNT" in ns[max(0, guard-160):guard]:
+    errs.append("fs/namespace.c: susfs_def.h still guarded by SUS_MOUNT")
 
 # ---- inline_hook_check.mk rejected anchors --------------------------
 for path, bad in (("fs/read_write.c", "ksu_vfs_read_hook"),

@@ -1,8 +1,19 @@
 diff --git a/drivers/input/input.c b/drivers/input/input.c
-index f7a8ee0c1..12b9f3832 100644
+index f7a8ee0c1..1dfd43169 100644
 --- a/drivers/input/input.c
 +++ b/drivers/input/input.c
-@@ -436,10 +436,10 @@ static void input_handle_event(struct input_dev *dev,
+@@ -26,6 +26,10 @@
+ #include <linux/poll.h>
+ #include <linux/device.h>
+ #include <linux/mutex.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/jump_label.h>
++#include <linux/susfs_def.h>
++#endif
+ #include <linux/rcupdate.h>
+ #include "input-compat.h"
+ 
+@@ -436,10 +440,10 @@ static void input_handle_event(struct input_dev *dev,
   * to 'seed' initial state of a switch or initial position of absolute
   * axis, etc.
   */
@@ -17,7 +28,7 @@ index f7a8ee0c1..12b9f3832 100644
  #endif
  void input_event(struct input_dev *dev,
  		 unsigned int type, unsigned int code, int value)
-@@ -447,8 +447,8 @@ void input_event(struct input_dev *dev,
+@@ -447,8 +451,8 @@ void input_event(struct input_dev *dev,
  	unsigned long flags;
  
  	
@@ -29,10 +40,20 @@ index f7a8ee0c1..12b9f3832 100644
  #endif
  	if (is_event_supported(type, dev->evbit, EV_MAX)) {
 diff --git a/fs/exec.c b/fs/exec.c
-index b9b80a2b4..fda8e2018 100644
+index b9b80a2b4..fdc637ea9 100644
 --- a/fs/exec.c
 +++ b/fs/exec.c
-@@ -1714,6 +1714,18 @@ static int exec_binprm(struct linux_binprm *bprm)
+@@ -44,6 +44,9 @@
+ #include <linux/key.h>
+ #include <linux/personality.h>
+ #include <linux/binfmts.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/susfs_def.h>
++#endif
+ #include <linux/utsname.h>
+ #include <linux/pid_namespace.h>
+ #include <linux/module.h>
+@@ -1714,6 +1717,18 @@ static int exec_binprm(struct linux_binprm *bprm)
  /*
   * sys_execve() executes a new program.
   */
@@ -51,7 +72,7 @@ index b9b80a2b4..fda8e2018 100644
  static int __do_execve_file(int fd, struct filename *filename,
  			    struct user_arg_ptr argv,
  			    struct user_arg_ptr envp,
-@@ -1723,10 +1735,32 @@ static int __do_execve_file(int fd, struct filename *filename,
+@@ -1723,10 +1738,32 @@ static int __do_execve_file(int fd, struct filename *filename,
  	struct linux_binprm *bprm;
  	struct files_struct *displaced;
  	int retval;
@@ -84,7 +105,7 @@ index b9b80a2b4..fda8e2018 100644
  	/*
  	 * We move the actual failure in case of RLIMIT_NPROC excess from
  	 * set*uid() to execve() because too many poorly written programs
-@@ -1843,6 +1877,12 @@ static int __do_execve_file(int fd, struct filename *filename,
+@@ -1843,6 +1880,12 @@ static int __do_execve_file(int fd, struct filename *filename,
  	if (retval < 0)
  		goto out;
  
@@ -97,7 +118,7 @@ index b9b80a2b4..fda8e2018 100644
  	/* execve succeeded */
  	current->fs->in_exec = 0;
  	current->in_execve = 0;
-@@ -1896,11 +1936,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
+@@ -1896,11 +1939,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
  	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
  }
  
@@ -109,7 +130,7 @@ index b9b80a2b4..fda8e2018 100644
  
  int do_execve(struct filename *filename,
  	const char __user *const __user *__argv,
-@@ -1908,9 +1943,6 @@ int do_execve(struct filename *filename,
+@@ -1908,9 +1946,6 @@ int do_execve(struct filename *filename,
  {
  	struct user_arg_ptr argv = { .ptr.native = __argv };
  	struct user_arg_ptr envp = { .ptr.native = __envp };
@@ -119,7 +140,7 @@ index b9b80a2b4..fda8e2018 100644
  
  	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
  }
-@@ -1939,9 +1971,6 @@ static int compat_do_execve(struct filename *filename,
+@@ -1939,9 +1974,6 @@ static int compat_do_execve(struct filename *filename,
  		.is_compat = true,
  		.ptr.compat = __envp,
  	};
@@ -206,10 +227,21 @@ index b7ba42a83..5d9fbc733 100644
  		goto out;
  
 diff --git a/fs/read_write.c b/fs/read_write.c
-index 79a922735..b51f14b06 100644
+index 79a922735..d7bcfbd70 100644
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
-@@ -568,10 +568,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+@@ -20,6 +20,10 @@
+ #include <linux/compat.h>
+ #include <linux/mount.h>
+ #include <linux/fs.h>
++#ifdef CONFIG_KSU_SUSFS
++#include <linux/jump_label.h>
++#include <linux/susfs_def.h>
++#endif
+ #include "internal.h"
+ 
+ #include <linux/uaccess.h>
+@@ -568,10 +572,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
  		file->f_pos = pos;
  }
  
@@ -223,7 +255,7 @@ index 79a922735..b51f14b06 100644
  #endif
  
  SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
-@@ -580,9 +579,9 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+@@ -580,9 +583,9 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
  	ssize_t ret = -EBADF;
  
  	

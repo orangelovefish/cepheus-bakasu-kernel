@@ -121,8 +121,13 @@ if "\nstatic int filename_lookup(int dfd" in nm:
 
 # ---- fs/susfs.c ------------------------------------------------------
 su = read("fs/susfs.c")
-if "susfs_is_avc_log_spoofing_enabled = true;" not in su:
-    errs.append("fs/susfs.c: avc log symbol not defined")
+if "extern bool susfs_is_avc_log_spoofing_enabled;" not in su:
+    errs.append("fs/susfs.c: avc log symbol must stay extern")
+# the definition is owned by security/selinux/avc.c; defining it twice
+# breaks the link with "duplicate symbol"
+avc = read("security/selinux/avc.c")
+if "bool susfs_is_avc_log_spoofing_enabled" not in avc:
+    errs.append("security/selinux/avc.c: avc log symbol definition missing")
 
 # ---- security/inode.c ------------------------------------------------
 ino = read("security/inode.c")

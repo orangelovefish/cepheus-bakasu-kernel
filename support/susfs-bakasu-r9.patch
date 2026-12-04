@@ -400,19 +400,6 @@ index 98816cc95..5c507694b 100644
  
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
-diff --git a/fs/susfs.c b/fs/susfs.c
-index e88dde044..a4f218205 100644
---- a/fs/susfs.c
-+++ b/fs/susfs.c
-@@ -1296,7 +1296,7 @@ int susfs_sus_memfd(char *memfd_name) {
- #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MEMFD
- 
- /* susfs avc log spoofing */
--extern bool susfs_is_avc_log_spoofing_enabled;
-+bool susfs_is_avc_log_spoofing_enabled = true;
- 
- void susfs_set_avc_log_spoofing(void __user **user_info) {
- 	struct st_susfs_avc_log_spoofing info = {0};
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 index 73e6e7cbe..22c4b2966 100644
 --- a/include/linux/susfs_def.h

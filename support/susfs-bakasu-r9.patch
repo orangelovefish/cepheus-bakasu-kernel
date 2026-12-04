@@ -1,5 +1,5 @@
 diff --git a/drivers/input/input.c b/drivers/input/input.c
-index f7a8ee0..12b9f38 100644
+index f7a8ee0c1..12b9f3832 100644
 --- a/drivers/input/input.c
 +++ b/drivers/input/input.c
 @@ -436,10 +436,10 @@ static void input_handle_event(struct input_dev *dev,
@@ -29,7 +29,7 @@ index f7a8ee0..12b9f38 100644
  #endif
  	if (is_event_supported(type, dev->evbit, EV_MAX)) {
 diff --git a/fs/exec.c b/fs/exec.c
-index b9b80a2..fda8e20 100644
+index b9b80a2b4..fda8e2018 100644
 --- a/fs/exec.c
 +++ b/fs/exec.c
 @@ -1714,6 +1714,18 @@ static int exec_binprm(struct linux_binprm *bprm)
@@ -130,7 +130,7 @@ index b9b80a2..fda8e20 100644
  	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
  }
 diff --git a/fs/namei.c b/fs/namei.c
-index 35c0002..2fa9e2f 100644
+index 35c0002ab..2fa9e2f2d 100644
 --- a/fs/namei.c
 +++ b/fs/namei.c
 @@ -2559,8 +2559,8 @@ static int path_lookupat(struct nameidata *nd, unsigned flags, struct path *path
@@ -145,7 +145,7 @@ index 35c0002..2fa9e2f 100644
  	int retval;
  	struct nameidata nd;
 diff --git a/fs/open.c b/fs/open.c
-index b7ba42a..5d9fbc7 100644
+index b7ba42a83..5d9fbc733 100644
 --- a/fs/open.c
 +++ b/fs/open.c
 @@ -362,7 +362,14 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
@@ -206,7 +206,7 @@ index b7ba42a..5d9fbc7 100644
  		goto out;
  
 diff --git a/fs/read_write.c b/fs/read_write.c
-index 79a9227..b51f14b 100644
+index 79a922735..b51f14b06 100644
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
 @@ -568,10 +568,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
@@ -237,10 +237,29 @@ index 79a9227..b51f14b 100644
  	if (f.file) {
  		loff_t pos = file_pos_read(f.file);
 diff --git a/fs/stat.c b/fs/stat.c
-index 98816cc..6195cb0 100644
+index 98816cc95..5c507694b 100644
 --- a/fs/stat.c
 +++ b/fs/stat.c
-@@ -35,7 +35,8 @@
+@@ -22,6 +22,18 @@
+ #include <linux/version.h>
+ #endif
+ 
++#ifdef CONFIG_KSU_SUSFS
++/* declared here: vfs_statx_fd() below uses them before the old block */
++extern struct static_key_true ksu_su_compat_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
++extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
++extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
++			   struct path *path, struct path *root);
++#elif defined(CONFIG_KSU)
++extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
++#endif
++
+ #include <linux/uaccess.h>
+ #include <asm/unistd.h>
+ 
+@@ -35,7 +47,8 @@
   * operation is supplied.
   */
  #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
@@ -250,7 +269,7 @@ index 98816cc..6195cb0 100644
  #endif
  
  void generic_fillattr(struct inode *inode, struct kstat *stat)
-@@ -54,7 +55,7 @@ void generic_fillattr(struct inode *inode, struct kstat *stat)
+@@ -54,7 +67,7 @@ void generic_fillattr(struct inode *inode, struct kstat *stat)
  	stat->blksize = i_blocksize(inode);
  	stat->blocks = inode->i_blocks;
  #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
@@ -259,7 +278,7 @@ index 98816cc..6195cb0 100644
  #endif
  
  	if (IS_NOATIME(inode))
-@@ -92,7 +93,7 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+@@ -92,7 +105,7 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
  		int err = inode->i_op->getattr(path, stat, request_mask,
  					    query_flags);
  		if (!err)
@@ -268,7 +287,7 @@ index 98816cc..6195cb0 100644
  		return err;
  	}
  #else
-@@ -162,12 +163,23 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
+@@ -162,14 +175,15 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
  	if (f.file) {
  		error = vfs_getattr(&f.file->f_path, stat,
  				    request_mask, query_flags);
@@ -282,18 +301,12 @@ index 98816cc..6195cb0 100644
  }
  EXPORT_SYMBOL(vfs_statx_fd);
 -#ifdef CONFIG_KSU
-+#ifdef CONFIG_KSU_SUSFS
-+extern struct static_key_true ksu_su_compat_enabled;
-+extern bool __ksu_is_allow_uid_for_current(uid_t uid);
-+extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
-+extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
-+extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
-+			   struct path *path, struct path *root);
-+#elif defined(CONFIG_KSU)
- extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
- #endif
+-extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+-#endif
  
-@@ -193,6 +205,9 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 
+ /**
+@@ -193,6 +207,9 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
  	struct path path;
  	int error = -EINVAL;
  	unsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
@@ -303,7 +316,7 @@ index 98816cc..6195cb0 100644
  
  	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
  		       AT_EMPTY_PATH | KSTAT_QUERY_FLAGS)) != 0)
-@@ -206,7 +221,21 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+@@ -206,7 +223,21 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
  		lookup_flags |= LOOKUP_EMPTY;
  
  retry:
@@ -325,7 +338,7 @@ index 98816cc..6195cb0 100644
  	if (error)
  		goto out;
  
-@@ -384,9 +413,6 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+@@ -384,9 +415,6 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
  	struct kstat stat;
  	int error;
  
@@ -335,7 +348,7 @@ index 98816cc..6195cb0 100644
  
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
-@@ -532,9 +558,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+@@ -532,9 +560,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
  	struct kstat stat;
  	int error;
  
@@ -345,7 +358,7 @@ index 98816cc..6195cb0 100644
  
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
-@@ -676,9 +699,6 @@ COMPAT_SYSCALL_DEFINE4(newfstatat, unsigned int, dfd,
+@@ -676,9 +701,6 @@ COMPAT_SYSCALL_DEFINE4(newfstatat, unsigned int, dfd,
  	struct kstat stat;
  	int error;
  
@@ -356,7 +369,7 @@ index 98816cc..6195cb0 100644
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
 diff --git a/fs/susfs.c b/fs/susfs.c
-index e88dde0..a4f2182 100644
+index e88dde044..a4f218205 100644
 --- a/fs/susfs.c
 +++ b/fs/susfs.c
 @@ -1296,7 +1296,7 @@ int susfs_sus_memfd(char *memfd_name) {
@@ -369,7 +382,7 @@ index e88dde0..a4f2182 100644
  void susfs_set_avc_log_spoofing(void __user **user_info) {
  	struct st_susfs_avc_log_spoofing info = {0};
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
-index 73e6e7c..22c4b29 100644
+index 73e6e7cbe..22c4b2966 100644
 --- a/include/linux/susfs_def.h
 +++ b/include/linux/susfs_def.h
 @@ -57,6 +57,8 @@
@@ -401,7 +414,7 @@ index 73e6e7c..22c4b29 100644
  	return (test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED) &&
  			current_uid().val >= 10000);
 diff --git a/security/inode.c b/security/inode.c
-index 0107dc7..ed1f24a 100644
+index 0107dc7d3..ed1f24aad 100644
 --- a/security/inode.c
 +++ b/security/inode.c
 @@ -314,11 +314,37 @@ EXPORT_SYMBOL_GPL(securityfs_remove);

@@ -34,6 +34,7 @@ fi
 # Semantic assertions: function-scope, not bare grep -F
 # ------------------------------------------------------------------
 python3 - <<'PYEOF'
+import re
 import sys
 
 errs = []
@@ -147,6 +148,25 @@ for path, need in (("kernel/sys.c", "ksu_handle_setresuid"),
                    ("drivers/input/input.c", "ksu_handle_input_handle_event")):
     if need not in read(path):
         errs.append("%s: missing required anchor %s" % (path, need))
+
+# ---- declaration ordering: every hook symbol must be declared before use
+DECLCHK = {
+    "fs/stat.c": ["ksu_handle_stat", "ksu_handle_vfs_fstat", "filename_lookup",
+                  "ksu_su_compat_enabled", "__ksu_is_allow_uid_for_current",
+                  "susfs_generic_fillattr_spoofer"],
+    "fs/open.c": ["ksu_handle_faccessat", "filename_lookup", "ksu_su_compat_enabled"],
+    "fs/exec.c": ["ksu_handle_execveat_sucompat", "ksu_handle_post_execveat_sucompat",
+                  "susfs_is_sdcard_android_data_not_decrypted"],
+}
+for path, syms in DECLCHK.items():
+    src = read(path)
+    for sym in syms:
+        d = [m.start() for m in re.finditer(r"extern[^;]*\b" + sym + r"\b[^;]*;", src)]
+        u = [m.start() for m in re.finditer(r"\b" + sym + r"\b", src)]
+        if not d or not u:
+            errs.append("%s: %s not declared or not used" % (path, sym))
+        elif min(d) > min(u):
+            errs.append("%s: %s used before its extern declaration" % (path, sym))
 
 if errs:
     for e in errs:

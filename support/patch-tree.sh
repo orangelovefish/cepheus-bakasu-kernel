@@ -1,193 +1,166 @@
 #!/usr/bin/env bash
 # =============================================================
-# BakaSU manual-hook integration into Xiaomi sm8150 4.14 tree
-#   - fs/stat.c   : add ksu_handle_newfstat_ret / ksu_handle_fstat64_ret
-#   - fs/exec.c   : move execve hook from do_execve() wrapper into
-#                   __do_execve_file() (Android 17 QPR2+ requirement)
+# r9 tree patcher: BakaSU v4.2.0-rc3 (SUSFS inline-hook mode)
+#                  + SUSFS gap fixes for the OxygenNG 4.14 tree
+#
+# The kernel tree ships SUSFS v2.3.0, but it was only ever built
+# against the vendor KernelSU driver. BakaSU rc3 needs interfaces
+# that tree does not provide, plus the syscall hooks in SUSFS form.
+#
+# All edits live in support/susfs-bakasu-r9.patch; this script only
+# applies it and then runs context-scoped semantic assertions.
 # Idempotent: re-running makes no further changes.
 # =============================================================
 set -euo pipefail
 
 K="${KERNEL_DIR:-kernel}"
+HERE="$(cd "$(dirname "$0")" && pwd)"
 cd "$K"
 
 fail() { echo "::error::$*"; exit 1; }
+note() { echo "==   $*"; }
 
-# -------------------------------------------------------------
-# 1. fs/stat.c  ->  fstat 返回值钩子 (init.rc 长度欺骗)
-# -------------------------------------------------------------
-S=fs/stat.c
-[ -f "$S" ] || fail "fs/stat.c not found"
+PATCH="$HERE/susfs-bakasu-r9.patch"
+[ -f "$PATCH" ] || fail "patch file missing: $PATCH"
 
-if grep -q 'ksu_handle_newfstat_ret' "$S"; then
-    echo "== fs/stat.c: already patched"
+if grep -q 'ksu_handle_vfs_fstat' fs/stat.c && grep -q 'is_su_session' fs/exec.c; then
+    note "tree already patched, skipping apply"
 else
-    echo "== fs/stat.c: applying fstat return hooks"
-    awk '
-    /^SYSCALL_DEFINE2\(newfstat, unsigned int, fd, struct stat __user \*, statbuf\)/ {
-        if (!decl_new) {
-            print "#ifdef CONFIG_KSU"
-            print "extern void ksu_handle_newfstat_ret(unsigned int *fd, struct stat __user **statbuf_ptr);"
-            print "#endif"
-            print ""
-            decl_new = 1
-        }
-        in_new = 1
-    }
-    /^SYSCALL_DEFINE2\(fstat64, unsigned long, fd, struct stat64 __user \*, statbuf\)/ {
-        if (!decl_64) {
-            print "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)"
-            print "#ifdef CONFIG_KSU"
-            print "extern void ksu_handle_fstat64_ret(unsigned long *fd, struct stat64 __user **statbuf_ptr);"
-            print "#endif"
-            print "#endif"
-            print ""
-            decl_64 = 1
-        }
-        in_64 = 1
-    }
-    in_new && !done_new && /^\treturn error;$/ {
-        print "#ifdef CONFIG_KSU"
-        print "\tksu_handle_newfstat_ret(&fd, &statbuf);"
-        print "#endif"
-        print ""
-        done_new = 1
-    }
-    in_64 && !done_64 && /^\treturn error;$/ {
-        print "#if defined(__ARCH_WANT_STAT64) || defined(__ARCH_WANT_COMPAT_STAT64)"
-        print "#ifdef CONFIG_KSU"
-        print "\tksu_handle_fstat64_ret(&fd, &statbuf);"
-        print "#endif"
-        print "#endif"
-        print ""
-        done_64 = 1
-    }
-    { print }
-    ' "$S" > "$S.new"
-    mv "$S.new" "$S"
+    note "applying $PATCH"
+    git apply --verbose "$PATCH" || fail "git apply failed"
 fi
 
-grep -q 'ksu_handle_newfstat_ret' "$S" || fail "ksu_handle_newfstat_ret missing in fs/stat.c"
-grep -q 'ksu_handle_fstat64_ret' "$S" || fail "ksu_handle_fstat64_ret missing in fs/stat.c"
+# ------------------------------------------------------------------
+# Semantic assertions: function-scope, not bare grep -F
+# ------------------------------------------------------------------
+python3 - <<'PYEOF'
+import sys
 
-# -------------------------------------------------------------
-# 2. fs/exec.c  ->  钩子下移到 __do_execve_file()
-# -------------------------------------------------------------
-E=fs/exec.c
-[ -f "$E" ] || fail "fs/exec.c not found"
+errs = []
 
-if grep -q 'ksu_handle_post_execveat' "$E"; then
-    echo "== fs/exec.c: already patched"
-else
-    echo "== fs/exec.c: moving execve hooks into __do_execve_file"
+def read(p):
+    try:
+        with open(p, encoding="utf-8", errors="surrogateescape") as f:
+            return f.read()
+    except OSError as e:
+        errs.append("cannot read %s: %s" % (p, e))
+        return ""
 
-    # 2a. 声明 post hook：插在 include 区之后（必须早于 __do_execve_file 使用处）
-    awk '
-    !decl_done && /^#include <linux\/binfmts.h>$/ {
-        print
-        print ""
-        print "#ifdef CONFIG_KSU"
-        print "extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,"
-        print "\t\t\t\tvoid *argv, void *envp, int *flags);"
-        print "extern int ksu_handle_post_execveat(int *fd, struct filename **filename_ptr,"
-        print "\t\t\t\tvoid *argv, void *envp, int *flags, int *retval);"
-        print "#endif"
-        decl_done = 1
-        next
-    }
-    { print }
-    ' "$E" > "$E.new"
-    mv "$E.new" "$E"
+def fn_body(src, sig):
+    i = src.find(sig)
+    if i < 0:
+        return None
+    j = src.index("{", i)
+    d = 0
+    for k in range(j, len(src)):
+        if src[k] == "{":
+            d += 1
+        elif src[k] == "}":
+            d -= 1
+            if d == 0:
+                return src[j:k]
+    return None
 
-    # 2a2. 删除文件后段重复的旧 execveat 声明块（锚点: 紧跟 do_execve_file 之后）
-    awk '
-    BEGIN { st = 0 }
-    st == 0 && /^int do_execve_file\(struct file \*file, void \*__argv, void \*__envp\)$/ { st = 1; print; next }
-    st == 1 && /^}$/ { st = 2; print; next }
-    st == 2 && /^#ifdef CONFIG_KSU$/ { st = 3; next }
-    st == 3 && /^#endif$/ { st = 0; next }
-    st == 3 { next }
-    { print }
-    ' "$E" > "$E.new"
-    mv "$E.new" "$E"
+# ---- fs/exec.c -------------------------------------------------------
+src = read("fs/exec.c")
+b = fn_body(src, "static int __do_execve_file(int fd, struct filename *filename,")
+if b is None:
+    errs.append("fs/exec.c: __do_execve_file body not found")
+else:
+    i_err = b.find("if (IS_ERR(filename))")
+    i_pre = [x for x in (b.find("ksu_handle_execveat_sucompat(&fd"),
+                         b.find("ksu_handle_execveat(&fd")) if x >= 0]
+    i_post = b.find("ksu_handle_post_execveat_sucompat(&fd")
+    i_ok = b.find("/* execve succeeded */")
 
-    # 2b. 整块移除 do_execve()/compat_do_execve() 里的旧钩子调用
-    awk '
-    BEGIN { st = 0; buf = "" }
-    st == 0 && /^#ifdef CONFIG_KSU$/ { st = 1; buf = $0 ORS; next }
-    st == 1 {
-        if ($0 ~ /ksu_handle_execveat\(\(int \*\)AT_FDCWD/) { buf = buf $0 ORS; next }
-        if ($0 == "#endif") { st = 0; buf = ""; next }
-        printf "%s", buf; buf = ""; st = 0; print; next
-    }
-    { print }
-    ' "$E" > "$E.new"
-    mv "$E.new" "$E"
+    if not i_pre:
+        errs.append("fs/exec.c: pre-hook missing inside __do_execve_file")
+    elif i_err < 0 or min(i_pre) < i_err:
+        errs.append("fs/exec.c: pre-hook is not after the IS_ERR guard")
+    if i_post < 0:
+        errs.append("fs/exec.c: post-hook missing inside __do_execve_file")
+    elif i_ok < 0 or i_post > i_ok:
+        errs.append("fs/exec.c: post-hook is not on the execve success path")
+if "ksu_handle_execveat((int *)AT_FDCWD" in src:
+    errs.append("fs/exec.c: legacy do_execve() hook still present")
+if "ksu_execveat_hook" in src:
+    errs.append("fs/exec.c: incompatible ksu_execveat_hook present")
 
-    # 2c. 在 __do_execve_file() 入口（IS_ERR 检查之后）挂 pre hook
-    awk '
-    /^\tif \(IS_ERR\(filename\)\)$/ { iserr = 1 }
-    iserr && /^\t\treturn PTR_ERR\(filename\);$/ && !done_pre {
-        print
-        print "#ifdef CONFIG_KSU"
-        print "\tif (filename)"
-        print "\t\tksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);"
-        print "#endif"
-        print ""
-        done_pre = 1
-        iserr = 0
-        next
-    }
-    { print }
-    ' "$E" > "$E.new"
-    mv "$E.new" "$E"
+# ---- fs/read_write.c / drivers/input/input.c -------------------------
+for path, bad, good in (("fs/read_write.c", "ksu_init_rc_hook", "ksu_is_init_rc_hook_enabled"),
+                        ("drivers/input/input.c", "ksu_input_hook", "ksu_is_input_hook_enabled")):
+    t = read(path)
+    if bad in t:
+        errs.append("%s: stale %s reference" % (path, bad))
+    if good not in t:
+        errs.append("%s: missing %s" % (path, good))
 
-    # 2d. out_ret 处挂 post hook
-    awk '
-    /^out_ret:$/ && !done_post {
-        print
-        print "#ifdef CONFIG_KSU"
-        print "\tif (filename)"
-        print "\t\tksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);"
-        print "#endif"
-        print ""
-        done_post = 1
-        next
-    }
-    { print }
-    ' "$E" > "$E.new"
-    mv "$E.new" "$E"
+# ---- fs/stat.c -------------------------------------------------------
+st = read("fs/stat.c")
+if "ksu_handle_vfs_fstat" not in st:
+    errs.append("fs/stat.c: missing ksu_handle_vfs_fstat")
+if "struct filename **filename, int *flags);" not in st:
+    errs.append("fs/stat.c: ksu_handle_stat not in SUSFS form")
+if st.count("susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT)") != 2:
+    errs.append("fs/stat.c: spoofer call sites not 3-arg")
+if "ksu_init_rc_hook" in st:
+    errs.append("fs/stat.c: incompatible ksu_init_rc_hook present")
+
+# ---- fs/open.c -------------------------------------------------------
+op = read("fs/open.c")
+if "ksu_handle_faccessat(&dfd, &fname, &mode, NULL)" not in op:
+    errs.append("fs/open.c: faccessat not in SUSFS form")
+if "filename_lookup(dfd, fname" not in op:
+    errs.append("fs/open.c: faccessat bypasses filename_lookup")
+
+# ---- fs/namei.c ------------------------------------------------------
+nm = read("fs/namei.c")
+if "\nstatic int filename_lookup(int dfd" in nm:
+    errs.append("fs/namei.c: filename_lookup still static")
+
+# ---- fs/susfs.c ------------------------------------------------------
+su = read("fs/susfs.c")
+if "susfs_is_avc_log_spoofing_enabled = true;" not in su:
+    errs.append("fs/susfs.c: avc log symbol not defined")
+
+# ---- security/inode.c ------------------------------------------------
+ino = read("security/inode.c")
+if "strchrnul(p, ',')" not in ino:
+    errs.append("security/inode.c: lsm_read does not filter ksu")
+
+# ---- inline_hook_check.mk rejected anchors --------------------------
+for path, bad in (("fs/read_write.c", "ksu_vfs_read_hook"),
+                  ("fs/exec.c", "ksu_execveat_hook"),
+                  ("fs/stat.c", "ksu_init_rc_hook"),
+                  ("drivers/input/input.c", "ksu_input_hook"),
+                  ("fs/read_write.c", "ksu_init_rc_hook")):
+    if bad in read(path):
+        errs.append("%s: incompatible anchor %s" % (path, bad))
+
+# ---- required anchors -----------------------------------------------
+for path, need in (("kernel/sys.c", "ksu_handle_setresuid"),
+                   ("fs/exec.c", "ksu_handle_execveat"),
+                   ("fs/open.c", "ksu_handle_faccessat"),
+                   ("fs/read_write.c", "ksu_handle_sys_read"),
+                   ("fs/stat.c", "ksu_handle_stat"),
+                   ("kernel/reboot.c", "ksu_handle_sys_reboot"),
+                   ("drivers/input/input.c", "ksu_handle_input_handle_event")):
+    if need not in read(path):
+        errs.append("%s: missing required anchor %s" % (path, need))
+
+if errs:
+    for e in errs:
+        print("::error::" + e)
+    sys.exit(1)
+print("semantic assertions: all passed")
+PYEOF
+
+# CONFIG_KSU_MANUAL_HOOK must not appear in the patched files: it would
+# trip BakaSU's inline_hook_check manual-guard warning.
+if grep -rn 'CONFIG_KSU_MANUAL_HOOK' fs/open.c fs/stat.c fs/exec.c \
+        fs/read_write.c kernel/sys.c kernel/reboot.c drivers/input/input.c >/dev/null 2>&1; then
+    fail "CONFIG_KSU_MANUAL_HOOK guard still present in a hooked file"
 fi
-
-grep -q 'ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);' "$E" \
-    || fail "pre-execve hook not installed in __do_execve_file"
-grep -q 'ksu_handle_post_execveat(&fd, &filename, &argv, &envp, &flags, &retval);' "$E" \
-    || fail "post-execve hook not installed at out_ret"
-if grep -q 'ksu_handle_execveat((int \*)AT_FDCWD, &filename' "$E"; then
-    fail "legacy do_execve() hook still present"
-fi
-
-# -------------------------------------------------------------
-# 3. 统一硬断言：BakaSU manual_hook_check.mk 要求的全部锚点
-# -------------------------------------------------------------
-echo "== asserting BakaSU manual-hook anchors"
-check() { grep -q -F "$2" "$1" || fail "anchor missing: $2 in $1"; }
-check fs/exec.c     'ksu_handle_execveat'
-check fs/open.c     'ksu_handle_faccessat'
-check fs/stat.c     'ksu_handle_stat'
-check fs/stat.c     'ksu_handle_newfstat_ret'
-check fs/stat.c     'ksu_handle_fstat64_ret'
-check fs/read_write.c 'ksu_handle_sys_read'
-check kernel/sys.c  'ksu_handle_setresuid'
-check drivers/input/input.c 'ksu_handle_input_handle_event'
-check kernel/reboot.c 'ksu_handle_sys_reboot'
-
-# 反向断言
-if grep -q -w 'ksu_vfs_read_hook' fs/read_write.c; then
-    fail "fs/read_write.c uses incompatible ksu_vfs_read_hook"
-fi
-if grep -q -w 'is_ksu_transition' security/selinux/hooks.c; then
-    fail "security/selinux/hooks.c has incompatible is_ksu_transition"
-fi
+note "no manual-hook guards in hooked files"
 
 echo "== tree patching OK"

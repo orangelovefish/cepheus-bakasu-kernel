@@ -1,0 +1,446 @@
+diff --git a/drivers/input/input.c b/drivers/input/input.c
+index f7a8ee0..12b9f38 100644
+--- a/drivers/input/input.c
++++ b/drivers/input/input.c
+@@ -436,10 +436,10 @@ static void input_handle_event(struct input_dev *dev,
+  * to 'seed' initial state of a switch or initial position of absolute
+  * axis, etc.
+  */
+-#ifdef CONFIG_KSU
+-extern bool ksu_input_hook __read_mostly;
+-extern __attribute__((cold)) int ksu_handle_input_handle_event(
+-			unsigned int *type, unsigned int *code, int *value);
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_is_input_hook_enabled;
++extern int ksu_handle_input_handle_event(unsigned int *type,
++					 unsigned int *code, int *value);
+ #endif
+ void input_event(struct input_dev *dev,
+ 		 unsigned int type, unsigned int code, int value)
+@@ -447,8 +447,8 @@ void input_event(struct input_dev *dev,
+ 	unsigned long flags;
+ 
+ 	
+-#ifdef CONFIG_KSU
+-	if (unlikely(ksu_input_hook))
++#ifdef CONFIG_KSU_SUSFS
++	if (static_branch_likely(&ksu_is_input_hook_enabled))
+ 		ksu_handle_input_handle_event(&type, &code, &value);
+ #endif
+ 	if (is_event_supported(type, dev->evbit, EV_MAX)) {
+diff --git a/fs/exec.c b/fs/exec.c
+index b9b80a2..fda8e20 100644
+--- a/fs/exec.c
++++ b/fs/exec.c
+@@ -1714,6 +1714,18 @@ static int exec_binprm(struct linux_binprm *bprm)
+ /*
+  * sys_execve() executes a new program.
+  */
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
++				void *argv, void *envp, int *flags);
++extern int ksu_handle_execveat_sucompat(int *fd, struct filename **filename_ptr,
++					void *argv, void *envp, int *flags);
++extern int ksu_handle_post_execveat_sucompat(int *fd, struct filename **filename_ptr,
++					     void *argv, void *envp, int *flags, int *retval);
++#endif
++
+ static int __do_execve_file(int fd, struct filename *filename,
+ 			    struct user_arg_ptr argv,
+ 			    struct user_arg_ptr envp,
+@@ -1723,10 +1735,32 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 	struct linux_binprm *bprm;
+ 	struct files_struct *displaced;
+ 	int retval;
++#ifdef CONFIG_KSU_SUSFS
++	bool is_su_session = false;
++#endif
+ 
+ 	if (IS_ERR(filename))
+ 		return PTR_ERR(filename);
+ 
++#ifdef CONFIG_KSU_SUSFS
++	/*
++	 * A sticky TIF_PROC_NO_SU must not override a positive allowlist
++	 * decision, otherwise an app granted root later never sees "su".
++	 */
++	if (likely(susfs_is_current_proc_no_su()) &&
++	    !unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
++		goto orig_flow;
++
++	if (static_branch_likely(&ksu_su_compat_enabled)) {
++		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
++			is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
++		else
++			is_su_session = !ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
++	}
++
++orig_flow:
++#endif
++
+ 	/*
+ 	 * We move the actual failure in case of RLIMIT_NPROC excess from
+ 	 * set*uid() to execve() because too many poorly written programs
+@@ -1843,6 +1877,12 @@ static int __do_execve_file(int fd, struct filename *filename,
+ 	if (retval < 0)
+ 		goto out;
+ 
++#ifdef CONFIG_KSU_SUSFS
++	if (unlikely(is_su_session))
++		(void)ksu_handle_post_execveat_sucompat(&fd, &filename, &argv, &envp,
++							&flags, &retval);
++#endif
++
+ 	/* execve succeeded */
+ 	current->fs->in_exec = 0;
+ 	current->in_execve = 0;
+@@ -1896,11 +1936,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
+ 	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
+ }
+ 
+-#ifdef CONFIG_KSU
+-__attribute__((hot))
+-extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
+-				void *argv, void *envp, int *flags);
+-#endif
+ 
+ int do_execve(struct filename *filename,
+ 	const char __user *const __user *__argv,
+@@ -1908,9 +1943,6 @@ int do_execve(struct filename *filename,
+ {
+ 	struct user_arg_ptr argv = { .ptr.native = __argv };
+ 	struct user_arg_ptr envp = { .ptr.native = __envp };
+-#ifdef CONFIG_KSU
+-	ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);
+-#endif
+ 
+ 	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
+ }
+@@ -1939,9 +1971,6 @@ static int compat_do_execve(struct filename *filename,
+ 		.is_compat = true,
+ 		.ptr.compat = __envp,
+ 	};
+-#ifdef CONFIG_KSU
+-	ksu_handle_execveat((int *)AT_FDCWD, &filename, &argv, &envp, 0);
+-#endif
+ 
+ 	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
+ }
+diff --git a/fs/namei.c b/fs/namei.c
+index 35c0002..2fa9e2f 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -2559,8 +2559,8 @@ static int path_lookupat(struct nameidata *nd, unsigned flags, struct path *path
+ 	return err;
+ }
+ 
+-static int filename_lookup(int dfd, struct filename *name, unsigned flags,
+-			   struct path *path, struct path *root)
++int filename_lookup(int dfd, struct filename *name, unsigned flags,
++		    struct path *path, struct path *root)
+ {
+ 	int retval;
+ 	struct nameidata nd;
+diff --git a/fs/open.c b/fs/open.c
+index b7ba42a..5d9fbc7 100644
+--- a/fs/open.c
++++ b/fs/open.c
+@@ -362,7 +362,14 @@ SYSCALL_DEFINE4(fallocate, int, fd, int, mode, loff_t, offset, loff_t, len)
+  * We do this by temporarily clearing all FS-related capabilities and
+  * switching the fsuid/fsgid around to the real ones.
+  */
+-#ifdef CONFIG_KSU
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_faccessat(int *dfd, struct filename **filename, int *mode,
++				int *__unused_flags);
++extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
++			   struct path *path, struct path *root);
++#elif defined(CONFIG_KSU)
+ __attribute__((hot))
+ extern int ksu_handle_faccessat(int *dfd, const char __user **filename_user,
+ 				int *mode, int *flags);
+@@ -377,8 +384,13 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ 	struct vfsmount *mnt;
+ 	int res;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW;
++#ifdef CONFIG_KSU_SUSFS
++	struct filename *fname;
++#endif
+ 
+-#ifdef CONFIG_KSU
++#ifdef CONFIG_KSU_SUSFS
++	/* hook runs inside the retry loop, right before lookup */
++#elif defined(CONFIG_KSU)
+ 	ksu_handle_faccessat(&dfd, &filename, &mode, NULL);
+ #endif
+ 	if (mode & ~S_IRWXO)	/* where's F_OK, X_OK, W_OK, R_OK? */
+@@ -422,7 +434,25 @@ SYSCALL_DEFINE3(faccessat, int, dfd, const char __user *, filename, int, mode)
+ 
+ 	old_cred = override_creds(override_cred);
+ retry:
++#ifdef CONFIG_KSU_SUSFS
++	fname = getname_flags(filename, lookup_flags, NULL);
++	/*
++	 * TIF_PROC_NO_SU is only a hint, set once by zygote. A process marked
++	 * before its uid was granted root must still see "su", so the
++	 * allowlist wins over the sticky flag.
++	 */
++	if (static_branch_likely(&ksu_su_compat_enabled) &&
++	    unlikely(__ksu_is_allow_uid_for_current(current_uid().val))) {
++		ksu_handle_faccessat(&dfd, &fname, &mode, NULL);
++		res = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	} else if (likely(susfs_is_current_proc_no_su())) {
++		res = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	} else {
++		res = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	}
++#else
+ 	res = user_path_at(dfd, filename, lookup_flags, &path);
++#endif
+ 	if (res)
+ 		goto out;
+ 
+diff --git a/fs/read_write.c b/fs/read_write.c
+index 79a9227..b51f14b 100644
+--- a/fs/read_write.c
++++ b/fs/read_write.c
+@@ -568,10 +568,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+ 		file->f_pos = pos;
+ }
+ 
+-#ifdef CONFIG_KSU
+-extern bool ksu_init_rc_hook __read_mostly;
+-extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,
+-				char __user **buf_ptr, size_t *count_ptr);
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_is_init_rc_hook_enabled;
++extern int ksu_handle_sys_read(unsigned int fd);
+ #endif
+ 
+ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+@@ -580,9 +579,9 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+ 	ssize_t ret = -EBADF;
+ 
+ 	
+-#ifdef CONFIG_KSU
+-	if (unlikely(ksu_init_rc_hook))
+-		ksu_handle_sys_read(fd, &buf, &count);
++#ifdef CONFIG_KSU_SUSFS
++	if (static_branch_likely(&ksu_is_init_rc_hook_enabled))
++		ksu_handle_sys_read(fd);
+ #endif
+ 	if (f.file) {
+ 		loff_t pos = file_pos_read(f.file);
+diff --git a/fs/stat.c b/fs/stat.c
+index 98816cc..6195cb0 100644
+--- a/fs/stat.c
++++ b/fs/stat.c
+@@ -35,7 +35,8 @@
+  * operation is supplied.
+  */
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+-extern void susfs_generic_fillattr_spoofer(struct inode *inode, struct kstat *stat);
++extern void susfs_generic_fillattr_spoofer(struct inode *inode, struct kstat *stat,
++						   u32 result_mask);
+ #endif
+ 
+ void generic_fillattr(struct inode *inode, struct kstat *stat)
+@@ -54,7 +55,7 @@ void generic_fillattr(struct inode *inode, struct kstat *stat)
+ 	stat->blksize = i_blocksize(inode);
+ 	stat->blocks = inode->i_blocks;
+ #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+-	susfs_generic_fillattr_spoofer(inode, stat);
++	susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT);
+ #endif
+ 
+ 	if (IS_NOATIME(inode))
+@@ -92,7 +93,7 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
+ 		int err = inode->i_op->getattr(path, stat, request_mask,
+ 					    query_flags);
+ 		if (!err)
+-			susfs_generic_fillattr_spoofer(inode, stat);
++			susfs_generic_fillattr_spoofer(inode, stat, STATX_SUS_KSTAT);
+ 		return err;
+ 	}
+ #else
+@@ -162,12 +163,23 @@ int vfs_statx_fd(unsigned int fd, struct kstat *stat,
+ 	if (f.file) {
+ 		error = vfs_getattr(&f.file->f_path, stat,
+ 				    request_mask, query_flags);
++#ifdef CONFIG_KSU_SUSFS
++		if (!error)
++			ksu_handle_vfs_fstat(fd, &stat->size);
++#endif
+ 		fdput(f);
+ 	}
+ 	return error;
+ }
+ EXPORT_SYMBOL(vfs_statx_fd);
+-#ifdef CONFIG_KSU
++#ifdef CONFIG_KSU_SUSFS
++extern struct static_key_true ksu_su_compat_enabled;
++extern bool __ksu_is_allow_uid_for_current(uid_t uid);
++extern int ksu_handle_stat(int *dfd, struct filename **filename, int *flags);
++extern void ksu_handle_vfs_fstat(int fd, loff_t *kstat_size_ptr);
++extern int filename_lookup(int dfd, struct filename *name, unsigned flags,
++			   struct path *path, struct path *root);
++#elif defined(CONFIG_KSU)
+ extern int ksu_handle_stat(int *dfd, const char __user **filename_user, int *flags);
+ #endif
+ 
+@@ -193,6 +205,9 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 	struct path path;
+ 	int error = -EINVAL;
+ 	unsigned int lookup_flags = LOOKUP_FOLLOW | LOOKUP_AUTOMOUNT;
++#ifdef CONFIG_KSU_SUSFS
++	struct filename *fname = NULL;
++#endif
+ 
+ 	if ((flags & ~(AT_SYMLINK_NOFOLLOW | AT_NO_AUTOMOUNT |
+ 		       AT_EMPTY_PATH | KSTAT_QUERY_FLAGS)) != 0)
+@@ -206,7 +221,21 @@ int vfs_statx(int dfd, const char __user *filename, int flags,
+ 		lookup_flags |= LOOKUP_EMPTY;
+ 
+ retry:
++#ifdef CONFIG_KSU_SUSFS
++	fname = getname_flags(filename, lookup_flags, NULL);
++	/*
++	 * TIF_PROC_NO_SU is a sticky hint; the allowlist is authoritative, so
++	 * a process granted root after being marked must still see "su".
++	 */
++	if (static_branch_likely(&ksu_su_compat_enabled) &&
++	    unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
++		ksu_handle_stat(&dfd, &fname, &flags);
++
++	error = filename_lookup(dfd, fname, lookup_flags, &path, NULL);
++	/* filename_lookup() consumes fname */
++#else
+ 	error = user_path_at(dfd, filename, lookup_flags, &path);
++#endif
+ 	if (error)
+ 		goto out;
+ 
+@@ -384,9 +413,6 @@ SYSCALL_DEFINE4(newfstatat, int, dfd, const char __user *, filename,
+ 	struct kstat stat;
+ 	int error;
+ 
+-#ifdef CONFIG_KSU
+-	ksu_handle_stat(&dfd, &filename, &flag);
+-#endif
+ 
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+@@ -532,9 +558,6 @@ SYSCALL_DEFINE4(fstatat64, int, dfd, const char __user *, filename,
+ 	struct kstat stat;
+ 	int error;
+ 
+-#ifdef CONFIG_KSU
+-	ksu_handle_stat(&dfd, &filename, &flag);
+-#endif
+ 
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+@@ -676,9 +699,6 @@ COMPAT_SYSCALL_DEFINE4(newfstatat, unsigned int, dfd,
+ 	struct kstat stat;
+ 	int error;
+ 
+-#ifdef CONFIG_KSU
+-	ksu_handle_stat(&dfd, &filename, &flag);
+-#endif
+ 
+ 	error = vfs_fstatat(dfd, filename, &stat, flag);
+ 	if (error)
+diff --git a/fs/susfs.c b/fs/susfs.c
+index e88dde0..a4f2182 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -1296,7 +1296,7 @@ int susfs_sus_memfd(char *memfd_name) {
+ #endif // #ifdef CONFIG_KSU_SUSFS_SUS_MEMFD
+ 
+ /* susfs avc log spoofing */
+-extern bool susfs_is_avc_log_spoofing_enabled;
++bool susfs_is_avc_log_spoofing_enabled = true;
+ 
+ void susfs_set_avc_log_spoofing(void __user **user_info) {
+ 	struct st_susfs_avc_log_spoofing info = {0};
+diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
+index 73e6e7c..22c4b29 100644
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -57,6 +57,8 @@
+  */
+  // thread_info->flags is unsigned long :D
+ #define TIF_PROC_UMOUNTED 33
++/* BakaSU/SUSFS: per-thread 'never apply sucompat' hint */
++#define TIF_PROC_NO_SU 34
+ 
+ #define AS_FLAGS_SUS_PATH 33
+ #define AS_FLAGS_SUS_MOUNT 34
+@@ -101,6 +103,18 @@ static inline void susfs_set_current_proc_umounted(void) {
+ 	set_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED);
+ }
+ 
++static inline bool susfs_is_current_proc_no_su(void) {
++	return test_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
++}
++
++static inline void susfs_set_current_proc_no_su(void) {
++	set_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
++}
++
++static inline void susfs_clear_current_proc_no_su(void) {
++	clear_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
++}
++
+ static inline bool susfs_is_current_proc_umounted_app(void) {
+ 	return (test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED) &&
+ 			current_uid().val >= 10000);
+diff --git a/security/inode.c b/security/inode.c
+index 0107dc7..ed1f24a 100644
+--- a/security/inode.c
++++ b/security/inode.c
+@@ -314,11 +314,37 @@ EXPORT_SYMBOL_GPL(securityfs_remove);
+ 
+ #ifdef CONFIG_SECURITY
+ static struct dentry *lsm_dentry;
++
++/*
++ * Report the registered LSM list without the KernelSU/SUSFS helper module.
++ * "ksu" is a plain hook carrier, not a policy module: hiding its name keeps
++ * /sys/kernel/security/lsm byte-identical to a stock kernel while leaving
++ * every hook it registered fully active (we only filter this read path).
++ */
+ static ssize_t lsm_read(struct file *filp, char __user *buf, size_t count,
+ 			loff_t *ppos)
+ {
+-	return simple_read_from_buffer(buf, count, ppos, lsm_names,
+-		strlen(lsm_names));
++	char tmp[128];
++	const char *p = lsm_names;
++	size_t n = 0;
++
++	while (*p && n < sizeof(tmp) - 1) {
++		const char *end = strchrnul(p, ',');
++		size_t len = end - p;
++
++		if (!(len == 3 && memcmp(p, "ksu", 3) == 0)) {
++			if (n)
++				tmp[n++] = ',';
++			if (n + len >= sizeof(tmp))
++				break;
++			memcpy(tmp + n, p, len);
++			n += len;
++		}
++		p = (*end) ? end + 1 : end;
++	}
++	tmp[n] = '\0';
++
++	return simple_read_from_buffer(buf, count, ppos, tmp, n);
+ }
+ 
+ static const struct file_operations lsm_ops = {

@@ -1,10 +1,10 @@
 ### AnyKernel3 Ramdisk Mod Script
 ## cepheus (Xiaomi 9 / SM8150) - Android 17 (A17 / A17 GSI)
-## Linux 4.14.357-openela + BakaSU (manual hook)
+## Linux 4.14.357-openela + BakaSU v4.2.0-rc3 + SUSFS
 
 properties() { '
-kernel.string=BakaSU-cepheus-4.14.357-A17
-do.devicecheck=1
+kernel.string=BakaSU-cepheus-4.14.357-A17-r9
+do.devicecheck=0
 do.modules=0
 do.systemless=1
 do.cleanup=1

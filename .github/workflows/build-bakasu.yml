@@ -1,11 +1,11 @@
 # =============================================================
 # Xiaomi 9 (cepheus / SM8150) - Android 17 (A17 / A17 GSI)
-# Linux 4.14.357-openela (non-GKI) + lightweight BakaSU (manual hook)
+# Linux 4.14.357-openela (non-GKI) + BakaSU v4.2.0-rc3 + SUSFS
 #
 #   kernel base : OxygenNG/android_kernel_xiaomi_sm8150 @ oxygenng/uwu-a17
-#   root        : Baka-SU/BakaSU (KernelSU downstream, ReSukiSU lineage)
-#   hook mode   : CONFIG_KSU_MANUAL_HOOK (officially supported on 3.4+)
-#   deliberately minimal: no SUSFS, no KPM, no SukiSU / SukiSU-Nova
+#   root        : Baka-SU/BakaSU pinned to v4.2.0-rc3 (UAPI 4)
+#   hook mode   : CONFIG_KSU_SUSFS (inline), manual hook disabled
+#   SUSFS       : v2.3.0 already in-tree; gaps closed by support/*.patch
 #
 # Output: AnyKernel3 flashable zip + SHA256SUMS.txt -> artifact, and a
 # prerelease GitHub Release on success.
@@ -20,9 +20,9 @@ on:
         required: false
         default: 'oxygenng/uwu-a17'
       bakasu_ref:
-        description: 'BakaSU ref (branch/tag/SHA)'
+        description: 'BakaSU ref (must match the manager APK UAPI)'
         required: false
-        default: 'main'
+        default: 'v4.2.0-rc3'
       extra_kcflags:
         description: 'Extra KCFLAGS (leave empty if unsure)'
         required: false
@@ -35,15 +35,18 @@ env:
   KERNEL_REPO: 'https://github.com/OxygenNG/android_kernel_xiaomi_sm8150.git'
   KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'oxygenng/uwu-a17' }}
   BAKASU_REPO: 'https://github.com/Baka-SU/BakaSU.git'
-  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || 'main' }}
+  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || 'v4.2.0-rc3' }}
   AK3_REPO: 'https://github.com/osm0sis/AnyKernel3.git'
   AOSP_CLANG_URL: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r530567.tar.gz'
   DEVICE_CODENAME: 'cepheus'
   ANDROID_TARGET: 'Android 17 (A17 / A17 GSI)'
+  # clean build fingerprint: keeps /proc/version free of runner-* hints
+  KBUILD_BUILD_USER: 'android-build'
+  KBUILD_BUILD_HOST: 'localhost'
 
 jobs:
   build:
-    name: cepheus-a17-4.14.357-bakasu
+    name: cepheus-a17-4.14.357-bakasu-susfs
     runs-on: ubuntu-22.04
     timeout-minutes: 300
 
@@ -63,7 +66,8 @@ jobs:
           echo "DEVICE : $DEVICE_CODENAME (SM8150, non-GKI 4.14)"
           echo "KERNEL : $KERNEL_REPO @ $KERNEL_REF"
           echo "BAKASU : $BAKASU_REPO @ $BAKASU_REF"
-          ls -l support/patch-tree.sh support/override.config support/anykernel.sh
+          ls -l support/patch-tree.sh support/override.config \
+                support/anykernel.sh support/susfs-bakasu-r9.patch
 
       - name: '2. Free disk space'
         shell: bash
@@ -104,7 +108,6 @@ jobs:
               if curl -fL --retry 5 --retry-all-errors --retry-delay 5 \
                    --connect-timeout 30 --max-time 900 --speed-time 60 --speed-limit 1024 \
                    -o "$out" "$url"; then
-                # verify the gzip stream is complete before trusting it
                 if gzip -t "$out" 2>/dev/null; then
                   echo "download verified: $(stat -c%s "$out") bytes"
                   return 0
@@ -158,11 +161,14 @@ jobs:
           ls -l arch/arm64/configs/vendor/sm8150_defconfig
           ls -l arch/arm64/configs/vendor/xiaomi/cepheus.config
 
-      - name: '7. Replace vendor KernelSU with BakaSU'
+      - name: '7. Replace vendor KernelSU with BakaSU (pinned)'
         shell: bash
         run: |
           set -euo pipefail
-          BC=$(git ls-remote "$BAKASU_REPO" "$BAKASU_REF" | awk '{print $1}' | head -1)
+          BC=$(git ls-remote "$BAKASU_REPO" "refs/tags/$BAKASU_REF^{}" | awk '{print $1}' | head -1)
+          if [ -z "$BC" ]; then
+            BC=$(git ls-remote "$BAKASU_REPO" "$BAKASU_REF" | awk '{print $1}' | head -1)
+          fi
           if [ -z "$BC" ]; then
             echo "::error::cannot resolve BakaSU ref $BAKASU_REF"
             exit 1
@@ -174,9 +180,12 @@ jobs:
           ls -ld kernel/drivers/kernelsu || true
           rm -rf kernel/drivers/kernelsu
 
-          echo "--- shallow clone BakaSU ---"
+          echo "--- clone BakaSU $BAKASU_REF ---"
           git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU
           ( cd BakaSU && echo "HEAD=$(git rev-parse HEAD)" )
+
+          echo "--- UAPI must match the manager APK ---"
+          grep -n 'KERNEL_SU_UAPI_VERSION = ' BakaSU/uapi/supercall.h
 
           echo "--- link kernel/drivers/kernelsu -> BakaSU/kernel ---"
           ln -sfn "$GITHUB_WORKSPACE/BakaSU/kernel" kernel/drivers/kernelsu
@@ -193,17 +202,13 @@ jobs:
           grep -n 'kernelsu' kernel/drivers/Makefile
           grep -n 'kernelsu' kernel/drivers/Kconfig
 
-      - name: '8. Patch kernel tree for BakaSU manual hooks'
+      - name: '8. Patch tree for BakaSU + SUSFS'
         shell: bash
         run: |
           set -euo pipefail
           KERNEL_DIR="$PWD/kernel" bash support/patch-tree.sh
-          echo "--- exec.c execve hooks ---"
-          grep -n 'ksu_handle_execveat\|ksu_handle_post_execveat' kernel/fs/exec.c
-          echo "--- stat.c fstat return hooks ---"
-          grep -n 'ksu_handle_newfstat_ret\|ksu_handle_fstat64_ret' kernel/fs/stat.c
 
-      - name: '9. Configure defconfig for A17 + BakaSU'
+      - name: '9. Configure defconfig for A17 + BakaSU/SUSFS'
         shell: bash
         run: |
           set -euo pipefail
@@ -218,30 +223,25 @@ jobs:
           done
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -3
 
-          echo "=========== BakaSU + A17 overrides ==========="
+          echo "=========== BakaSU + SUSFS + A17 overrides ==========="
           ARCH=arm64 scripts/kconfig/merge_config.sh -m -O out out/.config \
             "$GITHUB_WORKSPACE/support/override.config" >/dev/null 2>&1 \
             || echo "::warning::override.config merge returned non-zero"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -5
 
           echo "=========== resolved options ==========="
-          grep -E '^CONFIG_(KSU|BPF|CGROUP_BPF|KALLSYMS|SECCOMP|ANDROID_BINDER|SECURITY_SELINUX|KERNEL_GZIP|BUILD_ARM64)' out/.config | sort
+          grep -E '^CONFIG_(KSU|BPF|CGROUP_BPF|KALLSYMS|SECCOMP|ANDROID_BINDER|SECURITY_SELINUX|KERNEL_GZIP|BUILD_ARM64|IKCONFIG|DEBUG_INFO)' out/.config | sort
 
       - name: '9.5 Freeze source tree (kill the -dirty "+" in the version string)'
         shell: bash
         run: |
           set -euo pipefail
           cd kernel
-          # out/ holds thousands of generated files; keep it out of status
           printf '%s\n' 'out/' '*.rej' '*.orig' >> .git/info/exclude
-          # the BakaSU symlink target lives outside this repo
           printf '%s\n' 'drivers/kernelsu' >> .git/info/exclude
           rm -rf out/drivers/kernelsu 2>/dev/null || true
-          # commit locally so scripts/setlocalversion sees a clean tree
           git add -A -- ':!out' >/dev/null 2>&1 || git add -A
-          git -c user.name=ci -c user.email=ci@local commit -q -m "ci: bakasu integration" || true
-          # empty .scmversion => setlocalversion returns nothing, so no "+"
-          # suffix from "not exactly at a tag" (tree is clean, just untagged)
+          git -c user.name=ci -c user.email=ci@local commit -q -m "ci: bakasu+susfs integration" || true
           : > .scmversion
           echo "--- git status (must be clean) ---"
           git status --porcelain | head -10 || true
@@ -250,7 +250,7 @@ jobs:
           echo "--- kernelrelease ---"
           make --no-print-directory -s O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 kernelrelease
 
-      - name: '10. HARD ASSERT: BakaSU active + A17 kernel support'
+      - name: '10. HARD ASSERT: config + version + leak sealing'
         shell: bash
         run: |
           set -euo pipefail
@@ -264,13 +264,18 @@ jobs:
           grep -q 'kernelsu' drivers/Makefile || fail "drivers/Makefile lacks kernelsu"
           grep -q 'drivers/kernelsu/Kconfig' drivers/Kconfig || fail "drivers/Kconfig lacks kernelsu"
 
-          echo "=== required =y ==="
           assert_y() {
             grep -q "^$1=y" out/.config || fail "$1 is not =y"
             echo "OK  $1 = y"
           }
+          assert_n() {
+            if grep -q "^$1=y" out/.config; then fail "$1 must be off"; fi
+            echo "OK  $1 = off"
+          }
+
+          echo "=== required =y ==="
           assert_y CONFIG_KSU
-          assert_y CONFIG_KSU_MANUAL_HOOK
+          assert_y CONFIG_KSU_SUSFS
           assert_y CONFIG_BPF
           assert_y CONFIG_BPF_SYSCALL
           assert_y CONFIG_CGROUP_BPF
@@ -278,15 +283,28 @@ jobs:
           assert_y CONFIG_ANDROID_BINDERFS
           assert_y CONFIG_SECURITY_SELINUX
           assert_y CONFIG_KALLSYMS_ALL
+          assert_y CONFIG_KSU_SUSFS_SUS_PATH
+          assert_y CONFIG_KSU_SUSFS_SUS_KSTAT
+          assert_y CONFIG_KSU_SUSFS_SPOOF_UNAME
+          assert_y CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG
+          assert_y CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
+          assert_y CONFIG_KSU_SUSFS_SUS_MAP
+          assert_y CONFIG_KSU_SUSFS_OPEN_REDIRECT
 
-          echo "=== forbidden =y ==="
-          for k in CONFIG_KSU_SUSFS CONFIG_KSU_TRACEPOINT_HOOK CONFIG_KSU_DEBUG \
-                   CONFIG_KSU_MANUAL_HOOK_AUTO_SETUID_HOOK \
-                   CONFIG_KSU_MANUAL_HOOK_AUTO_INITRC_HOOK \
-                   CONFIG_KSU_MANUAL_HOOK_AUTO_INPUT_HOOK; do
-            if grep -q "^$k=y" out/.config; then fail "$k must be off"; fi
-            echo "OK  $k = off"
-          done
+          echo "=== stability: these MUST be off ==="
+          assert_n CONFIG_KSU_MANUAL_HOOK
+          assert_n CONFIG_KSU_TRACEPOINT_HOOK
+          assert_n CONFIG_KSU_DEBUG
+          assert_n CONFIG_KSU_SUSFS_SUS_MOUNT
+          assert_n CONFIG_KSU_SUSFS_SUS_MEMFD
+          assert_n CONFIG_KSU_SUSFS_ENABLE_LOG
+          assert_n CONFIG_DEBUG_INFO
+
+          echo "=== leak sealing ==="
+          if grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config; then
+            fail "CONFIG_IKCONFIG_PROC must be off (/proc/config.gz exposes CONFIG_KSU)"
+          fi
+          echo "OK  CONFIG_IKCONFIG_PROC = off"
 
           echo "=== no SukiSU leftovers ==="
           if grep -rqi 'SukiSU' drivers/kernelsu/core/init.c 2>/dev/null; then
@@ -304,9 +322,16 @@ jobs:
             4.14.357-openela) echo "OK  clean upstream-looking release" ;;
             *) echo "::warning::release is $KR (expected 4.14.357-openela)" ;;
           esac
+
+          echo "=== UAPI must equal the manager's (4 for v4.2.0-rc3) ==="
+          UAPI=$(grep -oP 'KERNEL_SU_UAPI_VERSION = \K[0-9]+' \
+                   "$GITHUB_WORKSPACE/BakaSU/uapi/supercall.h" | head -1)
+          echo "kernel UAPI = $UAPI"
+          [ "$UAPI" = "4" ] || fail "BakaSU UAPI is $UAPI, manager v4.2.0-rc3 expects 4"
+          echo "OK  kernel UAPI == manager UAPI == 4"
           echo "KSU hard assertion passed" > "$RUNNER_TEMP/ksu-asserted"
 
-      - name: '11. Fast pre-check (4.14 compatibility)'
+      - name: '11. Fast pre-check (4.14 + SUSFS hook validation)'
         shell: bash
         run: |
           set -o pipefail
@@ -330,15 +355,29 @@ jobs:
           test -f out/security/selinux/flask.h || { echo "::error::flask.h not generated"; exit 1; }
           echo "flask.h OK: $(wc -l < out/security/selinux/flask.h) lines"
 
-          echo "===== 4/4 BakaSU objects (-k) ====="
+          echo "===== 4/4 SUSFS core + BakaSU objects ====="
+          set +e
+          $MK -k -j"$(nproc)" fs/susfs.o > /tmp/susfs-precheck.log 2>&1
+          susfs_rc=$?
+          set -e
+          echo "fs/susfs.o exit=$susfs_rc"
+
           set +e
           $MK -k -j"$(nproc)" drivers/kernelsu/ > /tmp/ksu-precheck.log 2>&1
           ksu_rc=$?
           set -e
           echo "kernelsu target exit=$ksu_rc"
 
+          echo "===== SUSFS build diagnostics ====="
+          if grep -qE 'error:|fatal error|Error [0-9]' /tmp/susfs-precheck.log; then
+            echo "::group::susfs errors"
+            grep -nE 'error:|fatal error|Error [0-9]' /tmp/susfs-precheck.log | head -30
+            echo "::endgroup::"
+            exit 1
+          fi
+
           echo "===== BakaSU hook / version check output ====="
-          grep -E 'manual_hook|symbol_export|KERNEL_TYPE|version (code|name)|KERNEL_VERSION|BakaSU' /tmp/ksu-precheck.log | head -40 || true
+          grep -E 'manual_hook|susfs_inline|symbol_export|KERNEL_TYPE|version (code|name)|KERNEL_VERSION|SUSFS_VERSION|BakaSU' /tmp/ksu-precheck.log | head -40 || true
 
           echo "===== compile diagnostics ====="
           if grep -qE 'error:|fatal error|Error [0-9]' /tmp/ksu-precheck.log; then
@@ -361,7 +400,7 @@ jobs:
             echo "::error::BakaSU objects failed to compile (exit $ksu_rc), see diagnostics above"
             exit 1
           fi
-          echo "hook checks clean, BakaSU objects built"
+          echo "hook checks clean, SUSFS + BakaSU objects built"
 
       - name: '12. Build kernel Image'
         shell: bash
@@ -381,8 +420,8 @@ jobs:
             echo "::group::first 60 error lines"
             grep -nE 'error:|fatal error|Error [0-9]' ../build.log | head -60 || true
             echo "::endgroup::"
-            echo "::group::BakaSU hook diagnostics"
-            grep -nE 'You should integrate|You lost|is incompatible|Unsupported hook method|manual_hook|symbol_export' ../build.log | head -40 || true
+            echo "::group::SUSFS/KSU hook diagnostics"
+            grep -nE 'You should integrate|You lost|is incompatible|Unsupported hook method|susfs_inline|manual_hook|symbol_export' ../build.log | head -40 || true
             echo "::endgroup::"
             echo "::error::kernel build failed with status $rc"
             exit "$rc"
@@ -397,7 +436,6 @@ jobs:
           BOOT=out/arch/arm64/boot
           OUT="$GITHUB_WORKSPACE/artifacts"
           mkdir -p "$OUT"
-          ls -lh "$BOOT" 2>/dev/null || true
 
           [ -s "$BOOT/Image" ] || { echo "::error::Image missing"; exit 1; }
           echo "Image = $(stat -c%s "$BOOT/Image") bytes"
@@ -408,54 +446,49 @@ jobs:
             echo "gzip -9 Image manually"
             gzip -9 -c "$BOOT/Image" > "$OUT/Image.gz"
           fi
-          if [ -s "$BOOT/Image.gz-dtb" ]; then
-            cp "$BOOT/Image.gz-dtb" "$OUT/Image.gz-dtb"
-          fi
-          if [ -s "$BOOT/dtbo.img" ]; then
-            cp "$BOOT/dtbo.img" "$OUT/dtbo.img"
-          fi
           cp out/System.map "$OUT/System.map"
           cp out/.config "$OUT/kernel.config"
           [ -s "$OUT/Image.gz" ] || { echo "::error::Image.gz empty"; exit 1; }
           ls -lh "$OUT"
 
-      - name: '14. Build Image-dtb (Xiaomi single-image boot layout)'
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd kernel
-          BOOT=out/arch/arm64/boot
-          OUT="$GITHUB_WORKSPACE/artifacts"
-          if [ -n "$(ls -A $BOOT/dts/qcom 2>/dev/null | grep -E 'cepheus' || true)" ]; then
-            echo "cepheus dtb present, assembling Image-dtb"
-            if [ ! -f "$BOOT/Image.gz-dtb" ]; then
-              cat "$BOOT/Image.gz" "$BOOT"/dts/qcom/*cepheus*.dtb > "$BOOT/Image.gz-dtb" 2>/dev/null \
-                || cat "$BOOT/Image.gz" "$BOOT"/dts/qcom/cepheus*.dtb > "$BOOT/Image.gz-dtb"
-            fi
-            if [ -s "$BOOT/Image.gz-dtb" ]; then
-              cp "$BOOT/Image.gz-dtb" "$OUT/Image.gz-dtb"
-              echo "Image.gz-dtb = $(stat -c%s "$OUT/Image.gz-dtb") bytes"
-            fi
-          else
-            echo "no cepheus dtb built (DT_OVERLAY tree), keeping Image.gz only"
-          fi
-          ls -lh "$OUT"
-
-      - name: '15. Verify BakaSU linked into the image'
+      - name: '14. Verify BakaSU + SUSFS linked and fingerprint clean'
         shell: bash
         run: |
           set -euo pipefail
           OUT="$GITHUB_WORKSPACE/artifacts"
           N=$(grep -c 'ksu_handle' "$OUT/System.map" || true)
           echo "ksu_handle* symbols in System.map = $N"
-          grep 'ksu_handle' "$OUT/System.map" | head -12 || true
           [ "$N" -ge 5 ] || { echo "::error::only $N ksu symbols, BakaSU not linked"; exit 1; }
-          echo "--- kernelrelease ---"
-          make --no-print-directory -s -C kernel O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 kernelrelease 2>/dev/null || true
+
+          S=$(grep -c 'susfs_' "$OUT/System.map" || true)
+          echo "susfs_* symbols in System.map = $S"
+          [ "$S" -ge 20 ] || { echo "::error::only $S susfs symbols, SUSFS not linked"; exit 1; }
+
+          echo "--- leak check: build fingerprint ---"
+          if gzip -dc "$OUT/Image.gz" | strings | grep -qE 'root@(runner|fv-az)'; then
+            echo "::error::/proc/version still leaks the CI runner name"
+            gzip -dc "$OUT/Image.gz" | strings | grep -oE 'Linux version [^ ]+ \([^)]*\)' | head -3 || true
+            exit 1
+          fi
+          echo "OK  no runner fingerprint in Image.gz"
+
+          echo "--- leak check: config blob must be absent ---"
+          if gzip -dc "$OUT/Image.gz" | strings | grep -q 'CONFIG_KSU_SUSFS_SUS_PATH=y'; then
+            if grep -q '^CONFIG_IKCONFIG_PROC=y' "$OUT/kernel.config"; then
+              echo "::error::config blob embedded and proc-exposed"
+              exit 1
+            fi
+            echo "OK  config blob embedded but /proc/config.gz disabled"
+          else
+            echo "OK  no config blob in image"
+          fi
+
+          echo "--- version string ---"
+          gzip -dc "$OUT/Image.gz" | strings | grep -oE 'Linux version 4\.14\.[0-9]+[^ ]*' | head -2 || true
           echo "--- Image.gz header ---"
           od -A x -t x1z -N 32 "$OUT/Image.gz"
 
-      - name: '16. Package AnyKernel3 zip'
+      - name: '15. Package AnyKernel3 zip'
         shell: bash
         run: |
           set -euo pipefail
@@ -464,18 +497,20 @@ jobs:
           git clone --depth=1 "$AK3_REPO" "$AK3"
           rm -rf "$AK3/.git" "$AK3/.github" "$AK3/modules" "$AK3/patch"
           cp "$OUT/Image.gz" "$AK3/Image.gz"
-          if [ -f "$OUT/dtbo.img" ]; then
-            cp "$OUT/dtbo.img" "$AK3/dtbo_custom.img"
-          fi
           cp "$GITHUB_WORKSPACE/support/anykernel.sh" "$AK3/anykernel.sh"
           cd "$AK3"
           ZIP="$GITHUB_WORKSPACE/$DEVICE_CODENAME-bakasu-a17-${GITHUB_RUN_NUMBER}.zip"
           zip -r -9 "$ZIP" . -x '*.git*' >/dev/null
           echo "zip = $ZIP ($(stat -c%s "$ZIP") bytes)"
           unzip -l "$ZIP" | head -18
+          if unzip -l "$ZIP" | grep -qE 'dtbo|\.dtb'; then
+            echo "::error::zip must not carry dtb/dtbo on cepheus"
+            exit 1
+          fi
+          echo "OK  zip is Image.gz only"
           cp "$ZIP" "$OUT/"
 
-      - name: '17. SHA256SUMS'
+      - name: '16. SHA256SUMS'
         shell: bash
         run: |
           set -euo pipefail
@@ -483,24 +518,22 @@ jobs:
           sha256sum *.zip Image.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - name: '18. Upload artifacts'
+      - name: '17. Upload artifacts'
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: cepheus-a17-bakasu-${{ github.run_number }}
+          name: cepheus-a17-bakasu-susfs-${{ github.run_number }}
           path: |
             artifacts/*.zip
             artifacts/SHA256SUMS.txt
             artifacts/Image.gz
-            artifacts/Image.gz-dtb
-            artifacts/dtbo.img
             artifacts/System.map
             artifacts/kernel.config
             build.log
           if-no-files-found: warn
           retention-days: 30
 
-      - name: '19. Failure diagnostics'
+      - name: '18. Failure diagnostics'
         if: failure()
         shell: bash
         run: |
@@ -509,7 +542,7 @@ jobs:
           echo "########## build.log tail ##########"
           tail -100 build.log 2>/dev/null || true
 
-      - name: '20. Publish prerelease'
+      - name: '19. Publish prerelease'
         if: success()
         shell: bash
         env:
@@ -517,34 +550,39 @@ jobs:
         run: |
           set -euo pipefail
           TAG="a17-bakasu-r${GITHUB_RUN_NUMBER}"
+          UAPI=$(grep -oP 'KERNEL_SU_UAPI_VERSION = \K[0-9]+' \
+                   "$GITHUB_WORKSPACE/BakaSU/uapi/supercall.h" | head -1)
           printf '%s\n' \
             "Xiaomi 9 (cepheus) / SM8150 / Linux 4.14.357-openela (non-GKI)" \
             "" \
             "- kernel base: $KERNEL_REF ($KERNEL_COMMIT)" \
-            "- root: BakaSU @ $BAKASU_REF ($BAKASU_COMMIT), manual hook" \
+            "- root: BakaSU @ $BAKASU_REF ($BAKASU_COMMIT), SUSFS inline hook" \
+            "- manager: ReSukiSU v4.2.0-rc3 (UAPI $UAPI)" \
             "- target: $ANDROID_TARGET" \
-            "- KALLSYMS_ALL=y, SUSFS off, KPM off, SukiSU absent" \
+            "- SUSFS on: SUS_PATH, SUS_KSTAT, SPOOF_UNAME, SPOOF_CMDLINE, HIDE_SYMBOLS, SUS_MAP, OPEN_REDIRECT" \
+            "- SUSFS off: SUS_MOUNT (vfsmount risk), SUS_MEMFD, ENABLE_LOG" \
+            "- leaks sealed: /proc/config.gz off, DEBUG_INFO off, ksu LSM name filtered" \
             "" \
-            "Flash the .zip in a custom recovery. dtbo is NOT auto-flashed" \
-            "(shipped as dtbo_custom.img for reference only)." \
+            "Flash the .zip in a custom recovery. Only Image.gz is shipped;" \
+            "dtbo is left untouched." \
             > "$RUNNER_TEMP/notes.md"
           gh release create "$TAG" \
             --repo "$GITHUB_REPOSITORY" \
             --prerelease \
-            --title "cepheus A17 BakaSU build ${GITHUB_RUN_NUMBER}" \
+            --title "cepheus A17 BakaSU+SUSFS build ${GITHUB_RUN_NUMBER}" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             artifacts/*.zip artifacts/SHA256SUMS.txt artifacts/Image.gz
           echo "release: https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG"
 
-      - name: '21. Job summary'
+      - name: '20. Job summary'
         if: always()
         shell: bash
         run: |
           printf '%s\n' \
-            "## cepheus - Android 17 + BakaSU (4.14.357 non-GKI)" \
+            "## cepheus - Android 17 + BakaSU/SUSFS (4.14.357 non-GKI)" \
             "" \
             "- kernel: \`$KERNEL_REF\` @ \`$KERNEL_COMMIT\`" \
-            "- BakaSU: \`$BAKASU_REF\` @ \`$BAKASU_COMMIT\` (manual hook)" \
-            "- disabled: SUSFS / KPM / DEBUG / tracepoint hook" \
+            "- BakaSU: \`$BAKASU_REF\` @ \`$BAKASU_COMMIT\` (SUSFS inline hook)" \
+            "- disabled: SUS_MOUNT / SUS_MEMFD / DEBUG_INFO / IKCONFIG_PROC / SUSFS log" \
             "- result: \`${{ job.status }}\`" \
             >> "$GITHUB_STEP_SUMMARY"

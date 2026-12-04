@@ -160,8 +160,7 @@ DECLCHK = {
                   "ksu_su_compat_enabled", "__ksu_is_allow_uid_for_current",
                   "susfs_generic_fillattr_spoofer"],
     "fs/open.c": ["ksu_handle_faccessat", "filename_lookup", "ksu_su_compat_enabled"],
-    "fs/exec.c": ["ksu_handle_execveat_sucompat", "ksu_handle_post_execveat_sucompat",
-                  "susfs_is_sdcard_android_data_not_decrypted"],
+    "fs/exec.c": ["ksu_handle_execveat_sucompat", "ksu_handle_post_execveat_sucompat"],
 }
 for path, syms in DECLCHK.items():
     src = read(path)

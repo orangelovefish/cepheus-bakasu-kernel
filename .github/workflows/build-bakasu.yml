@@ -208,6 +208,9 @@ jobs:
         run: |
           set -euo pipefail
           KERNEL_DIR="$PWD/kernel" bash support/patch-tree.sh
+          # every susfs_* symbol BakaSU pulls in must exist in the patched
+          # tree; catching it here saves a full compile round
+          python3 support/check-symbols.py kernel BakaSU/kernel
 
       - name: '9. Configure defconfig for A17 + BakaSU/SUSFS'
         shell: bash

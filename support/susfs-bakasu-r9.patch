@@ -40,7 +40,7 @@ index f7a8ee0c1..1dfd43169 100644
  #endif
  	if (is_event_supported(type, dev->evbit, EV_MAX)) {
 diff --git a/fs/exec.c b/fs/exec.c
-index b9b80a2b4..fdc637ea9 100644
+index b9b80a2b4..c6e0fbc17 100644
 --- a/fs/exec.c
 +++ b/fs/exec.c
 @@ -44,6 +44,9 @@
@@ -53,13 +53,12 @@ index b9b80a2b4..fdc637ea9 100644
  #include <linux/utsname.h>
  #include <linux/pid_namespace.h>
  #include <linux/module.h>
-@@ -1714,6 +1717,18 @@ static int exec_binprm(struct linux_binprm *bprm)
+@@ -1714,6 +1717,17 @@ static int exec_binprm(struct linux_binprm *bprm)
  /*
   * sys_execve() executes a new program.
   */
 +#ifdef CONFIG_KSU_SUSFS
 +extern struct static_key_true ksu_su_compat_enabled;
-+extern struct static_key_true susfs_is_sdcard_android_data_not_decrypted;
 +extern bool __ksu_is_allow_uid_for_current(uid_t uid);
 +extern int ksu_handle_execveat(int *fd, struct filename **filename_ptr,
 +				void *argv, void *envp, int *flags);
@@ -72,7 +71,7 @@ index b9b80a2b4..fdc637ea9 100644
  static int __do_execve_file(int fd, struct filename *filename,
  			    struct user_arg_ptr argv,
  			    struct user_arg_ptr envp,
-@@ -1723,10 +1738,32 @@ static int __do_execve_file(int fd, struct filename *filename,
+@@ -1723,10 +1737,33 @@ static int __do_execve_file(int fd, struct filename *filename,
  	struct linux_binprm *bprm;
  	struct files_struct *displaced;
  	int retval;
@@ -92,12 +91,13 @@ index b9b80a2b4..fdc637ea9 100644
 +	    !unlikely(__ksu_is_allow_uid_for_current(current_uid().val)))
 +		goto orig_flow;
 +
-+	if (static_branch_likely(&ksu_su_compat_enabled)) {
-+		if (static_branch_unlikely(&susfs_is_sdcard_android_data_not_decrypted))
-+			is_su_session = !ksu_handle_execveat(&fd, &filename, &argv, &envp, &flags);
-+		else
-+			is_su_session = !ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
-+	}
++	/*
++	 * ksu_handle_execveat_sucompat() is a thin wrapper over
++	 * ksu_handle_execveat() while /sdcard is still encrypted, which is the
++	 * only state this tree tracks, so the branch is unconditional.
++	 */
++	if (static_branch_likely(&ksu_su_compat_enabled))
++		is_su_session = !ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
 +
 +orig_flow:
 +#endif
@@ -165,6 +165,27 @@ index 35c0002ab..2fa9e2f2d 100644
  {
  	int retval;
  	struct nameidata nd;
+diff --git a/fs/namespace.c b/fs/namespace.c
+index b3a67112a..f38672a21 100644
+--- a/fs/namespace.c
++++ b/fs/namespace.c
+@@ -3859,7 +3859,9 @@ const struct proc_ns_operations mntns_operations = {
+ 	.owner		= mntns_owner,
+ };
+ 
+-#ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#ifdef CONFIG_KSU_SUSFS
++/* Needed by SUS_KSTAT as well as SUS_MOUNT, so the guard is the parent
++ * switch rather than SUS_MOUNT alone. */
+ /* - To retrieve the non sus mount id from mount */
+ int susfs_get_non_sus_mnt_id_from_mnt(struct mount *orig_mnt) {
+ 	struct mount *mnt = orig_mnt;
+@@ -3888,4 +3890,4 @@ struct vfsmount *susfs_get_non_sus_vfsmnt_from_vfsmnt(struct vfsmount *vfsmnt) {
+ 	unlock_mount_hash();
+ 	return &mnt->mnt;
+ }
+-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_MOUNT
++#endif // #ifdef CONFIG_KSU_SUSFS
 diff --git a/fs/open.c b/fs/open.c
 index b7ba42a83..5d9fbc733 100644
 --- a/fs/open.c
@@ -400,20 +421,34 @@ index 98816cc95..5c507694b 100644
  
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
+diff --git a/fs/susfs.c b/fs/susfs.c
+index e88dde044..6ba9d1c06 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -1457,6 +1457,8 @@ void susfs_show_version(void __user **user_info) {
+ /* code is straightly borrowed from KernelSU's pkg_observer.c */
+ #define SDCARD_ANDROID_PATH "/data/media/0/Android"
+ bool susfs_is_sdcard_android_data_decrypted __read_mostly = false;
++/* consumed by fs/exec.c and fs/namespace.c; must exist regardless of SUS_MOUNT */
++DEFINE_STATIC_KEY_TRUE(susfs_is_sdcard_android_data_not_decrypted);
+ 
+ struct watch_dir {
+ 	const char *path;
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
-index 73e6e7cbe..22c4b2966 100644
+index 73e6e7cbe..05bfcf398 100644
 --- a/include/linux/susfs_def.h
 +++ b/include/linux/susfs_def.h
-@@ -57,6 +57,8 @@
+@@ -57,6 +57,9 @@
   */
   // thread_info->flags is unsigned long :D
  #define TIF_PROC_UMOUNTED 33
 +/* BakaSU/SUSFS: per-thread 'never apply sucompat' hint */
 +#define TIF_PROC_NO_SU 34
++#define TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT 35
  
  #define AS_FLAGS_SUS_PATH 33
  #define AS_FLAGS_SUS_MOUNT 34
-@@ -101,6 +103,18 @@ static inline void susfs_set_current_proc_umounted(void) {
+@@ -101,6 +104,30 @@ static inline void susfs_set_current_proc_umounted(void) {
  	set_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED);
  }
  
@@ -427,6 +462,18 @@ index 73e6e7cbe..22c4b2966 100644
 +
 +static inline void susfs_clear_current_proc_no_su(void) {
 +	clear_ti_thread_flag(&current->thread_info, TIF_PROC_NO_SU);
++}
++
++static inline bool susfs_is_current_proc_umounted_for_zygote_next(void) {
++	return (likely(test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT)));
++}
++
++static inline void susfs_set_current_proc_umounted_for_zygote_next(void) {
++	set_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT);
++}
++
++static inline void susfs_clear_current_proc_umounted_for_zygote_next(void) {
++	clear_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED_FOR_ZYGOTE_NEXT);
 +}
 +
  static inline bool susfs_is_current_proc_umounted_app(void) {

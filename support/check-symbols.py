@@ -6,7 +6,7 @@ for d,_,fs in os.walk(Baka):
     for f in fs:
         if f.endswith(('.c','.h')):
             p=os.path.join(d,f)
-            if os.path.getsize(p)>400000: continue
+            if os.path.getsize(p)>4*1024*1024: continue  # skip only truly huge generated blobs
             refs|={m.group(1) for m in exp.finditer(open(p,encoding='utf-8',errors='surrogateescape').read())}
 inline=set()
 for h in ("include/linux/susfs_def.h","include/linux/susfs.h"):
@@ -21,7 +21,7 @@ for sub in ("fs","kernel","security","drivers"):
         for f in fs:
             if not f.endswith(('.c','.h')): continue
             p=os.path.join(d,f)
-            if os.path.getsize(p)>400000: continue
+            if os.path.getsize(p)>4*1024*1024: continue  # skip only truly huge generated blobs
             s=open(p,encoding='utf-8',errors='surrogateescape').read()
             defs|=set(re.findall(r"DEFINE_STATIC_KEY_TRUE\((susfs_[a-z_0-9]+)\)",s))
             defs|=set(re.findall(r"^bool (susfs_[a-z_0-9]+)",s,re.M))

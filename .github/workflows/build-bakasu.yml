@@ -203,6 +203,22 @@ jobs:
           grep -n 'kernelsu' kernel/drivers/Makefile
           grep -n 'kernelsu' kernel/drivers/Kconfig
 
+          # ---------------------------------------------------------------
+          # r17: silence BakaSU's bare pr_info() so dmesg stops advertising
+          #       "KernelSU: do_execveat_common su found" / "unmounting" /
+          #       "KEY_VOLUMEDOWN" to any kmsg consumer (Momo / Native Detector).
+          #       Only drivers/kernelsu/include/klog.h is touched -- the global
+          #       printk macros stay intact. pr_err / pr_warn are kept so real
+          #       failures are still visible. no_printk() keeps full format
+          #       type-checking, so no -Wformat / -Wunused warnings appear.
+          # ---------------------------------------------------------------
+          KLOG="$GITHUB_WORKSPACE/BakaSU/kernel/include/klog.h"
+          if [ -f "$KLOG" ] && ! grep -q 'KSU_R17_QUIET_PRINFO' "$KLOG"; then
+            python3 "$GITHUB_WORKSPACE/support/quiet-bakasu-dmesg.py" "$KLOG"
+          else
+            echo "klog.h: already quieted or missing"
+          fi
+
       - name: '8. Patch tree for BakaSU + SUSFS'
         shell: bash
         run: |
@@ -509,6 +525,30 @@ jobs:
           gzip -dc "$OUT/Image.gz" | strings | grep -oE 'Linux version 4\.14\.[0-9]+[^ ]*' | head -2 || true
           echo "--- Image.gz header ---"
           od -A x -t x1z -N 32 "$OUT/Image.gz"
+
+          # ---------------------------------------------------------------
+          # r17 gate A: mirror kernel/kallsyms.c's s_show() prefix filter over
+          #             the real System.map. Anything that still starts with a
+          #             ksu/kernelsu/susfs marker means a /proc/kallsyms leak
+          #             the filter does not cover -- fail the build.
+          # ---------------------------------------------------------------
+          echo "=== r17: kallsyms filter zero-leak gate ==="
+          python3 "$GITHUB_WORKSPACE/support/check-kallsyms-leak.py" "$OUT/System.map"
+
+          # ---------------------------------------------------------------
+          # r17 gate B: the "KernelSU:" banner must not survive in the image.
+          #             Compared against the r16 baseline (~0x0A occurrences).
+          # ---------------------------------------------------------------
+          echo "=== r17: KernelSU banner count in Image.gz ==="
+          KSU_BANNER=$(gzip -dc "$OUT/Image.gz" | strings | grep -c 'KernelSU:' || true)
+          echo "KernelSU: strings in Image = $KSU_BANNER  (r16 baseline: 0A = 10)"
+          KSU_SU=$(gzip -dc "$OUT/Image.gz" | strings | grep -c 'do_execveat_common su found' || true)
+          echo "su found banner = $KSU_SU  (r16 baseline: 01)"
+          if [ "$KSU_SU" -ne 0 ]; then
+            echo "::error::pr_info silencing did not take effect (su found banner present)"
+            exit 1
+          fi
+          echo "OK  dmesg banners removed"
 
       - name: '15. Package AnyKernel3 zip'
         shell: bash

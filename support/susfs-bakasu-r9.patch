@@ -96,7 +96,7 @@ index b9b80a2..6137be5 100644
 +	 * sdcard is still encrypted, which is the only state this tree
 +	 * tracks, so the call is unconditional.
 +	 */
-+	if (static_branch_likely(&ksu_su_compat_enabled))
++	if (likely(filename) && static_branch_likely(&ksu_su_compat_enabled))
 +		is_su_session =
 +			!ksu_handle_execveat_sucompat(&fd, &filename, &argv, &envp, &flags);
 +
@@ -270,7 +270,7 @@ index 79a9227..2b990b9 100644
  #include "internal.h"
  
  #include <linux/uaccess.h>
-@@ -568,10 +571,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+@@ -568,10 +571,10 @@ static inline void file_pos_write(struct file *file, loff_t pos)
  		file->f_pos = pos;
  }
  
@@ -280,7 +280,8 @@ index 79a9227..2b990b9 100644
 -				char __user **buf_ptr, size_t *count_ptr);
 +#ifdef CONFIG_KSU_SUSFS
 +extern struct static_key_true ksu_is_init_rc_hook_enabled;
-+extern int ksu_handle_sys_read(unsigned int fd);
++extern int ksu_handle_sys_read(unsigned int fd,
++				char __user **buf_ptr, size_t *count_ptr);
  #endif
  
  SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
@@ -293,7 +294,7 @@ index 79a9227..2b990b9 100644
 -		ksu_handle_sys_read(fd, &buf, &count);
 +#ifdef CONFIG_KSU_SUSFS
 +	if (static_branch_likely(&ksu_is_init_rc_hook_enabled))
-+		ksu_handle_sys_read(fd);
++		ksu_handle_sys_read(fd, &buf, &count);
  #endif
  	if (f.file) {
  		loff_t pos = file_pos_read(f.file);
@@ -518,3 +519,48 @@ index 0107dc7..0e9f07d 100644
  }
  
  static const struct file_operations lsm_ops = {
+diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
+index 6a3b1c7..9f2d4e8 100644
+--- a/kernel/kallsyms.c
++++ b/kernel/kallsyms.c
+@@ -640,8 +640,14 @@ static int s_show(struct seq_file *m, void *p)
+ 			susfs_starts_with(iter->name, "handle_sepolicy") ||
+ 			susfs_starts_with(iter->name, "getenforce") ||
+ 			susfs_starts_with(iter->name, "setenforce") ||
+-			susfs_starts_with(iter->name, "is_zygote"))
++			susfs_starts_with(iter->name, "is_zygote") ||
++			susfs_starts_with(iter->name, "anon_ksu_") ||
++			susfs_starts_with(iter->name, "do_ksu_") ||
++			susfs_starts_with(iter->name, "is_ksud_") ||
++			susfs_starts_with(iter->name, "is_task_ksu_") ||
++			susfs_starts_with(iter->name, "setup_ksu_") ||
++			susfs_starts_with(iter->name, "__initcall_kernelsu"))
+ 		{
+ 
+ 			return 0;
+ 		}
+diff --git a/fs/susfs.c b/fs/susfs.c
+index 3c8e5a1..7b4d9f2 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -1320,13 +1320,20 @@ static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *copied_size, size_t bufsize) {
+ static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *copied_size, size_t bufsize) {
+ 	size_t tmp_size = strlen(config_string);
+ 
+ 	*copied_size += tmp_size;
+ 	if (*copied_size >= bufsize) {
+ 		SUSFS_LOGE("bufsize is not big enough to hold the string.\n");
+ 		return -EINVAL;
+ 	}
+ 	strncpy(buf_ptr, config_string, tmp_size);
++	/*
++	 * Always NUL-terminate. Callers copy this region back to userspace
++	 * and a C-string consumer would otherwise read past the copied bytes.
++	 * The check above guarantees *copied_size < bufsize, so the index
++	 * below is strictly inside the buffer.
++	 */
++	buf_ptr[tmp_size] = '\0';
+ 	return 0;
+ }
+ 
+ void susfs_get_enabled_features(void __user **user_info) {

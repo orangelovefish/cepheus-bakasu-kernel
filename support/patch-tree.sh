@@ -192,6 +192,35 @@ for path, syms in DECLCHK.items():
         elif min(d) > min(u):
             errs.append("%s: %s used before its extern declaration" % (path, sym))
 
+# ---- r17: ksu_handle_sys_read must keep the real 3-arg prototype -----
+# BakaSU defines ksu_handle_sys_read(fd, buf_ptr, count_ptr). Declaring it
+# with a single argument compiles, but it is C-level UB and would break the
+# moment LTO or a BakaSU update starts reading the extra pointers.
+rw = read("fs/read_write.c")
+PROTO_RW = ("extern int ksu_handle_sys_read(unsigned int fd,\n"
+            "\t\t\t\tchar __user **buf_ptr, size_t *count_ptr);")
+if PROTO_RW not in rw:
+    errs.append("fs/read_write.c: ksu_handle_sys_read prototype is not 3-arg")
+if "ksu_handle_sys_read(fd, &buf, &count);" not in rw:
+    errs.append("fs/read_write.c: ksu_handle_sys_read call is not 3-arg")
+
+# ---- r17: exec.c pre-hook must be NULL-guarded -----------------------
+ex = read("fs/exec.c")
+if "if (likely(filename) && static_branch_likely(&ksu_su_compat_enabled))" not in ex:
+    errs.append("fs/exec.c: pre-hook lacks the filename NULL guard")
+
+# ---- r17: kallsyms filter must cover every symbol prefix we found ----
+kk = read("kernel/kallsyms.c")
+for pfx in ("anon_ksu_", "do_ksu_", "is_ksud_", "is_task_ksu_",
+            "setup_ksu_", "__initcall_kernelsu"):
+    if 'susfs_starts_with(iter->name, "%s")' % pfx not in kk:
+        errs.append("kernel/kallsyms.c: filter missing prefix %s" % pfx)
+
+# ---- r17: copy_config_to_buf must NUL-terminate ----------------------
+su2 = read("fs/susfs.c")
+if "buf_ptr[tmp_size] = '\\0';" not in su2:
+    errs.append("fs/susfs.c: copy_config_to_buf does not NUL-terminate")
+
 if errs:
     for e in errs:
         print("::error::" + e)

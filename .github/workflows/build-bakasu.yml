@@ -1,9 +1,9 @@
 # =============================================================
 # Xiaomi 9 (cepheus / SM8150) - Android 17 (A17 / A17 GSI)
-# Linux 4.14.357-openela (non-GKI) + BakaSU v4.2.0-rc3 + SUSFS
+# Linux 4.14.357-openela (non-GKI) + BakaSU main (UAPI 6) + SUSFS
 #
 #   kernel base : OxygenNG/android_kernel_xiaomi_sm8150 @ oxygenng/uwu-a17
-#   root        : Baka-SU/BakaSU pinned to v4.2.0-rc3 (UAPI 4)
+#   root        : Baka-SU/BakaSU @ ee6f4c6d9 (UAPI 6, driver >= 35304)
 #   hook mode   : CONFIG_KSU_SUSFS (inline), manual hook disabled
 #   SUSFS       : v2.3.0 already in-tree; gaps closed by support/*.patch
 #
@@ -22,7 +22,7 @@ on:
       bakasu_ref:
         description: 'BakaSU ref (must match the manager APK UAPI)'
         required: false
-        default: 'v4.2.0-rc3'
+        default: 'ee6f4c6d9'
       extra_kcflags:
         description: 'Extra KCFLAGS (leave empty if unsure)'
         required: false
@@ -35,7 +35,7 @@ env:
   KERNEL_REPO: 'https://github.com/OxygenNG/android_kernel_xiaomi_sm8150.git'
   KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'oxygenng/uwu-a17' }}
   BAKASU_REPO: 'https://github.com/Baka-SU/BakaSU.git'
-  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || 'v4.2.0-rc3' }}
+  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || 'ee6f4c6d9' }}
   AK3_REPO: 'https://github.com/osm0sis/AnyKernel3.git'
   AOSP_CLANG_URL: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r530567.tar.gz'
   DEVICE_CODENAME: 'cepheus'
@@ -181,7 +181,20 @@ jobs:
           rm -rf kernel/drivers/kernelsu
 
           echo "--- clone BakaSU $BAKASU_REF ---"
-          git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU
+          # $BAKASU_REF may be a branch, a tag or a bare commit SHA; the
+          # latter is not accepted by `git clone --branch`, so fall back to
+          # init + fetch when the first attempt fails.
+          if git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU 2>/dev/null; then
+            echo "cloned by ref name"
+          else
+            echo "ref is not a branch/tag, fetching by SHA"
+            rm -rf BakaSU BakaSU.tmp
+            git init -q BakaSU.tmp
+            git -C BakaSU.tmp remote add origin "$BAKASU_REPO"
+            git -C BakaSU.tmp fetch --depth=1 origin "$BAKASU_REF"
+            git -C BakaSU.tmp checkout -q FETCH_HEAD
+            mv BakaSU.tmp BakaSU
+          fi
           ( cd BakaSU && echo "HEAD=$(git rev-parse HEAD)" )
 
           echo "--- UAPI must match the manager APK ---"
@@ -255,6 +268,10 @@ jobs:
           # merge_config/olddefconfig can silently drop them.
           echo "=========== force Android 17 boot-critical switches ==========="
           scripts/config --file out/.config --enable IKCONFIG --enable IKCONFIG_PROC
+          # BakaSU >= ee6f4c6d9 defaults this to y, but the 4.14 tree has no
+          # implementation and susfs_def.h does not define the command id, so
+          # dispatch.c would fail to compile. Force it off after olddefconfig.
+          scripts/config --file out/.config --disable KSU_SUSFS_PRIORITY_UID_FILTER
           for sw in DEBUG_INFO DEBUG_KERNEL; do
             scripts/config --file out/.config --disable "$sw"
           done
@@ -347,6 +364,7 @@ jobs:
           assert_n CONFIG_KSU_SUSFS_SUS_MEMFD
           assert_n CONFIG_KSU_SUSFS_ENABLE_LOG
           assert_n CONFIG_DEBUG_INFO
+          assert_n CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
 
           echo "=== Android 17 boot-critical: /proc/config.gz ==="
           assert_y CONFIG_IKCONFIG
@@ -369,12 +387,20 @@ jobs:
             *) echo "::warning::release is $KR (expected 4.14.357-openela)" ;;
           esac
 
-          echo "=== UAPI must equal the manager's (4 for v4.2.0-rc3) ==="
+          echo "=== UAPI must equal the manager's (6 for BakaSU main) ==="
           UAPI=$(grep -oP 'KERNEL_SU_UAPI_VERSION = \K[0-9]+' \
                    "$GITHUB_WORKSPACE/BakaSU/uapi/supercall.h" | head -1)
           echo "kernel UAPI = $UAPI"
-          [ "$UAPI" = "4" ] || fail "BakaSU UAPI is $UAPI, manager v4.2.0-rc3 expects 4"
-          echo "OK  kernel UAPI == manager UAPI == 4"
+          [ "$UAPI" = "6" ] || fail "BakaSU UAPI is $UAPI, manager expects 6"
+          echo "OK  kernel UAPI == manager UAPI == 6"
+
+          echo "=== driver version must be >= 35304 ==="
+          KVER=$(grep -oP 'KSU_VERSION\s*:=.*\+\s*\K[0-9]+' "$GITHUB_WORKSPACE/BakaSU/kernel/Kbuild" 2>/dev/null | head -1)
+          CNT=$(git -C "$GITHUB_WORKSPACE/BakaSU" rev-list --count HEAD 2>/dev/null || echo 0)
+          DRV=$((30000 + CNT + 700))
+          echo "driver version (rev-list) = $DRV"
+          [ "$DRV" -ge 35304 ] || fail "BakaSU driver version $DRV < 35304"
+          echo "OK  driver version >= 35304"
           echo "KSU hard assertion passed" > "$RUNNER_TEMP/ksu-asserted"
 
       - name: '11. Fast pre-check (4.14 + SUSFS hook validation)'

@@ -138,6 +138,27 @@ if "if (!lsm_names)" not in ino:
 if "n + (n ? 1 : 0) + len >= sizeof(tmp)" not in ino:
     errs.append("security/inode.c: lsm_read separator bound is not checked")
 
+# ---- fs/exec.c: the usermode-helper path passes filename == NULL ------
+ex = read("fs/exec.c")
+if "if (!filename)" not in ex:
+    errs.append("fs/exec.c: missing NULL guard before the KSU execve hooks")
+else:
+    # it must sit after the IS_ERR() guard and before the hook call
+    i_null = ex.find("if (!filename)")
+    i_err = ex.find("if (IS_ERR(filename))")
+    i_hook = ex.find("ksu_handle_execveat_sucompat(&fd")
+    if i_err < 0 or i_null < i_err:
+        errs.append("fs/exec.c: NULL guard is not after the IS_ERR check")
+    if i_hook < 0 or i_null > i_hook:
+        errs.append("fs/exec.c: NULL guard is not before the KSU hook")
+
+# ---- WLAN debugfs must tolerate an unmounted debugfs ------------------
+qdf = read("drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c")
+if "IS_ERR_OR_NULL(qdf_debugfs_root)" not in qdf:
+    errs.append("qdf_debugfs.c: qdf_debugfs_init still fails when debugfs is absent")
+if "return QDF_STATUS_E_FAILURE;" in qdf.split("qdf_debugfs_exit")[0]:
+    errs.append("qdf_debugfs.c: qdf_debugfs_init still returns E_FAILURE")
+
 # ---- no dead stubs: the sdcard key must not be re-introduced ----------
 # BakaSU rc3 only mentions it inside a comment, so defining it would be an
 # unused static key invented purely to satisfy the linker.

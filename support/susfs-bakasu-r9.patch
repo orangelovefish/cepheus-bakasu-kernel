@@ -38,8 +38,43 @@ index f7a8ee0..85d704a 100644
  		ksu_handle_input_handle_event(&type, &code, &value);
  #endif
  	if (is_event_supported(type, dev->evbit, EV_MAX)) {
+diff --git a/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c b/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
+index da98bb0..fee2e08 100644
+--- a/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
++++ b/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
+@@ -35,12 +35,28 @@ struct qdf_debugfs_seq_priv {
+ /* entry for root debugfs directory*/
+ static qdf_dentry_t qdf_debugfs_root;
+ 
++/*
++ * debugfs is optional. Android user builds do not mount it, and in 4.14
++ * debugfs_create_dir() returns NULL when simple_pin_fs() cannot mount the
++ * filesystem. Treating that as fatal aborts hdd_module_init() and leaves
++ * the device without wlan0, so absence of debugfs is reported as success
++ * and all debug nodes are simply never created.
++ *
++ * Safe for callers: qdf_debugfs_get_root() may return NULL and every
++ * consumer feeds it to debugfs_create_dir()/debugfs_create_file(), both of
++ * which accept a NULL parent and fail gracefully.
++ */
+ QDF_STATUS qdf_debugfs_init(void)
+ {
+ 	qdf_debugfs_root = debugfs_create_dir(KBUILD_MODNAME, NULL);
+ 
+-	if (!qdf_debugfs_root)
+-		return QDF_STATUS_E_FAILURE;
++	if (IS_ERR_OR_NULL(qdf_debugfs_root)) {
++		qdf_debugfs_root = NULL;
++		QDF_TRACE(QDF_MODULE_ID_QDF, QDF_TRACE_LEVEL_INFO,
++			  "debugfs unavailable, debug nodes not created");
++		/* not an error: debugfs is optional on production builds */
++		return QDF_STATUS_SUCCESS;
++	}
+ 
+ 	return QDF_STATUS_SUCCESS;
+ }
 diff --git a/fs/exec.c b/fs/exec.c
-index b9b80a2..6137be5 100644
+index b9b80a2..83e997c 100644
 --- a/fs/exec.c
 +++ b/fs/exec.c
 @@ -44,6 +44,9 @@
@@ -70,7 +105,7 @@ index b9b80a2..6137be5 100644
  static int __do_execve_file(int fd, struct filename *filename,
  			    struct user_arg_ptr argv,
  			    struct user_arg_ptr envp,
-@@ -1723,10 +1737,35 @@ static int __do_execve_file(int fd, struct filename *filename,
+@@ -1723,10 +1737,44 @@ static int __do_execve_file(int fd, struct filename *filename,
  	struct linux_binprm *bprm;
  	struct files_struct *displaced;
  	int retval;
@@ -82,6 +117,15 @@ index b9b80a2..6137be5 100644
  		return PTR_ERR(filename);
  
 +#ifdef CONFIG_KSU_SUSFS
++	/*
++	 * do_execve_file() is used by call_usermodehelper and passes
++	 * filename == NULL. IS_ERR(NULL) is false, so without this guard
++	 * the KSU hook would dereference filename->name and oops. Skip
++	 * only the KSU hooks and let the normal path continue.
++	 */
++	if (!filename)
++		goto orig_flow;
++
 +	/*
 +	 * A sticky TIF_PROC_NO_SU must not override a positive allowlist
 +	 * decision, otherwise an app granted root later never sees "su".
@@ -106,7 +150,7 @@ index b9b80a2..6137be5 100644
  	/*
  	 * We move the actual failure in case of RLIMIT_NPROC excess from
  	 * set*uid() to execve() because too many poorly written programs
-@@ -1843,6 +1882,12 @@ static int __do_execve_file(int fd, struct filename *filename,
+@@ -1843,6 +1891,12 @@ static int __do_execve_file(int fd, struct filename *filename,
  	if (retval < 0)
  		goto out;
  
@@ -119,7 +163,7 @@ index b9b80a2..6137be5 100644
  	/* execve succeeded */
  	current->fs->in_exec = 0;
  	current->in_execve = 0;
-@@ -1896,11 +1941,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
+@@ -1896,11 +1950,6 @@ int do_execve_file(struct file *file, void *__argv, void *__envp)
  	return __do_execve_file(AT_FDCWD, NULL, argv, envp, 0, file);
  }
  
@@ -131,7 +175,7 @@ index b9b80a2..6137be5 100644
  
  int do_execve(struct filename *filename,
  	const char __user *const __user *__argv,
-@@ -1908,9 +1948,6 @@ int do_execve(struct filename *filename,
+@@ -1908,9 +1957,6 @@ int do_execve(struct filename *filename,
  {
  	struct user_arg_ptr argv = { .ptr.native = __argv };
  	struct user_arg_ptr envp = { .ptr.native = __envp };
@@ -141,7 +185,7 @@ index b9b80a2..6137be5 100644
  
  	return do_execveat_common(AT_FDCWD, filename, argv, envp, 0);
  }
-@@ -1939,9 +1976,6 @@ static int compat_do_execve(struct filename *filename,
+@@ -1939,9 +1985,6 @@ static int compat_do_execve(struct filename *filename,
  		.is_compat = true,
  		.ptr.compat = __envp,
  	};
@@ -257,7 +301,7 @@ index b7ba42a..53233d5 100644
  		goto out;
  
 diff --git a/fs/read_write.c b/fs/read_write.c
-index 79a9227..2b990b9 100644
+index 79a9227..5a2a99d 100644
 --- a/fs/read_write.c
 +++ b/fs/read_write.c
 @@ -20,6 +20,9 @@
@@ -270,34 +314,30 @@ index 79a9227..2b990b9 100644
  #include "internal.h"
  
  #include <linux/uaccess.h>
-@@ -568,10 +571,10 @@ static inline void file_pos_write(struct file *file, loff_t pos)
+@@ -568,9 +571,9 @@ static inline void file_pos_write(struct file *file, loff_t pos)
  		file->f_pos = pos;
  }
  
 -#ifdef CONFIG_KSU
 -extern bool ksu_init_rc_hook __read_mostly;
 -extern __attribute__((cold)) int ksu_handle_sys_read(unsigned int fd,
--				char __user **buf_ptr, size_t *count_ptr);
 +#ifdef CONFIG_KSU_SUSFS
 +extern struct static_key_true ksu_is_init_rc_hook_enabled;
 +extern int ksu_handle_sys_read(unsigned int fd,
-+				char __user **buf_ptr, size_t *count_ptr);
+ 				char __user **buf_ptr, size_t *count_ptr);
  #endif
  
- SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
-@@ -580,9 +582,9 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
+@@ -580,8 +583,8 @@ SYSCALL_DEFINE3(read, unsigned int, fd, char __user *, buf, size_t, count)
  	ssize_t ret = -EBADF;
  
  	
 -#ifdef CONFIG_KSU
 -	if (unlikely(ksu_init_rc_hook))
--		ksu_handle_sys_read(fd, &buf, &count);
 +#ifdef CONFIG_KSU_SUSFS
 +	if (static_branch_likely(&ksu_is_init_rc_hook_enabled))
-+		ksu_handle_sys_read(fd, &buf, &count);
+ 		ksu_handle_sys_read(fd, &buf, &count);
  #endif
  	if (f.file) {
- 		loff_t pos = file_pos_read(f.file);
 diff --git a/fs/stat.c b/fs/stat.c
 index 98816cc..590bada 100644
 --- a/fs/stat.c
@@ -427,6 +467,24 @@ index 98816cc..590bada 100644
  
  	error = vfs_fstatat(dfd, filename, &stat, flag);
  	if (error)
+diff --git a/fs/susfs.c b/fs/susfs.c
+index e88dde0..c5eac5a 100644
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -1326,6 +1326,13 @@ static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *
+ 		return -EINVAL;
+ 	}
+ 	strncpy(buf_ptr, config_string, tmp_size);
++	/*
++	 * Always NUL-terminate. Callers copy this region back to userspace
++	 * and a C-string consumer would otherwise read past the copied bytes.
++	 * The check above guarantees *copied_size < bufsize, so the index
++	 * below is strictly inside the buffer.
++	 */
++	buf_ptr[tmp_size] = '\0';
+ 	return 0;
+ }
+ 
 diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
 index 73e6e7c..0faab78 100644
 --- a/include/linux/susfs_def.h
@@ -472,6 +530,25 @@ index 73e6e7c..0faab78 100644
  static inline bool susfs_is_current_proc_umounted_app(void) {
  	return (test_ti_thread_flag(&current->thread_info, TIF_PROC_UMOUNTED) &&
  			current_uid().val >= 10000);
+diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
+index a070595..f3e600c 100644
+--- a/kernel/kallsyms.c
++++ b/kernel/kallsyms.c
+@@ -640,7 +640,13 @@ static int s_show(struct seq_file *m, void *p)
+ 			susfs_starts_with(iter->name, "handle_sepolicy") ||
+ 			susfs_starts_with(iter->name, "getenforce") ||
+ 			susfs_starts_with(iter->name, "setenforce") ||
+-			susfs_starts_with(iter->name, "is_zygote"))
++			susfs_starts_with(iter->name, "is_zygote") ||
++			susfs_starts_with(iter->name, "anon_ksu_") ||
++			susfs_starts_with(iter->name, "do_ksu_") ||
++			susfs_starts_with(iter->name, "is_ksud_") ||
++			susfs_starts_with(iter->name, "is_task_ksu_") ||
++			susfs_starts_with(iter->name, "setup_ksu_") ||
++			susfs_starts_with(iter->name, "__initcall_kernelsu"))
+ 		{
+ 
+ 			return 0;
 diff --git a/security/inode.c b/security/inode.c
 index 0107dc7..0e9f07d 100644
 --- a/security/inode.c
@@ -519,48 +596,3 @@ index 0107dc7..0e9f07d 100644
  }
  
  static const struct file_operations lsm_ops = {
-diff --git a/kernel/kallsyms.c b/kernel/kallsyms.c
-index 6a3b1c7..9f2d4e8 100644
---- a/kernel/kallsyms.c
-+++ b/kernel/kallsyms.c
-@@ -640,8 +640,14 @@ static int s_show(struct seq_file *m, void *p)
- 			susfs_starts_with(iter->name, "handle_sepolicy") ||
- 			susfs_starts_with(iter->name, "getenforce") ||
- 			susfs_starts_with(iter->name, "setenforce") ||
--			susfs_starts_with(iter->name, "is_zygote"))
-+			susfs_starts_with(iter->name, "is_zygote") ||
-+			susfs_starts_with(iter->name, "anon_ksu_") ||
-+			susfs_starts_with(iter->name, "do_ksu_") ||
-+			susfs_starts_with(iter->name, "is_ksud_") ||
-+			susfs_starts_with(iter->name, "is_task_ksu_") ||
-+			susfs_starts_with(iter->name, "setup_ksu_") ||
-+			susfs_starts_with(iter->name, "__initcall_kernelsu"))
- 		{
- 
- 			return 0;
- 		}
-diff --git a/fs/susfs.c b/fs/susfs.c
-index 3c8e5a1..7b4d9f2 100644
---- a/fs/susfs.c
-+++ b/fs/susfs.c
-@@ -1320,13 +1320,20 @@ static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *copied_size, size_t bufsize) {
- static int copy_config_to_buf(const char *config_string, char *buf_ptr, size_t *copied_size, size_t bufsize) {
- 	size_t tmp_size = strlen(config_string);
- 
- 	*copied_size += tmp_size;
- 	if (*copied_size >= bufsize) {
- 		SUSFS_LOGE("bufsize is not big enough to hold the string.\n");
- 		return -EINVAL;
- 	}
- 	strncpy(buf_ptr, config_string, tmp_size);
-+	/*
-+	 * Always NUL-terminate. Callers copy this region back to userspace
-+	 * and a C-string consumer would otherwise read past the copied bytes.
-+	 * The check above guarantees *copied_size < bufsize, so the index
-+	 * below is strictly inside the buffer.
-+	 */
-+	buf_ptr[tmp_size] = '\0';
- 	return 0;
- }
- 
- void susfs_get_enabled_features(void __user **user_info) {

@@ -165,46 +165,25 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # $BAKASU_REF may be a branch, a tag or a bare commit SHA.
-          # `git ls-remote` only resolves ref names, so a 7-40 char hex
-          # string is taken as the commit id directly.
-          if printf '%s' "$BAKASU_REF" | grep -qxE '[0-9a-fA-F]{7,40}'; then
-            echo "ref looks like a commit id, using it as-is"
-            BC="$BAKASU_REF"
-          else
-            BC=$(git ls-remote "$BAKASU_REPO" "refs/tags/$BAKASU_REF^{}" | awk '{print $1}' | head -1)
-            if [ -z "$BC" ]; then
-              BC=$(git ls-remote "$BAKASU_REPO" "refs/heads/$BAKASU_REF" | awk '{print $1}' | head -1)
-            fi
-          fi
-          if [ -z "$BC" ]; then
-            echo "::error::cannot resolve BakaSU ref $BAKASU_REF"
-            exit 1
-          fi
-          echo "BAKASU_COMMIT=$BC" >> "$GITHUB_ENV"
-          echo "bakasu commit: $BC"
 
           echo "--- dropping vendor drivers/kernelsu (SukiSU lineage) ---"
           ls -ld kernel/drivers/kernelsu || true
           rm -rf kernel/drivers/kernelsu
 
           echo "--- clone BakaSU $BAKASU_REF ---"
-          # A bare commit id is not accepted by `git clone --branch`; in that
-          # case fetch it explicitly, deepening once if the server refuses a
-          # shallow fetch of that id.
-          if printf '%s' "$BAKASU_REF" | grep -qxE '[0-9a-fA-F]{7,40}'; then
-            echo "fetching commit $BAKASU_REF directly"
-            rm -rf BakaSU
-            git init -q BakaSU
-            git -C BakaSU remote add origin "$BAKASU_REPO"
-            if ! git -C BakaSU fetch --depth=1 origin "$BAKASU_REF" 2>/dev/null; then
-              echo "shallow fetch refused, fetching full history for that ref"
-              git -C BakaSU fetch origin "$BAKASU_REF"
-            fi
-            git -C BakaSU checkout -q FETCH_HEAD
-          else
-            git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU
-          fi
+          # Full history, no blobs: `git rev-list --count HEAD` in Kbuild must
+          # see every commit (a shallow clone would report a wrong version and
+          # break the >=35304 assertion), while blobs are fetched on demand at
+          # checkout. `git fetch <sha>` is refused by GitHub, so the commit is
+          # reached through a checkout instead, which works for a short SHA, a
+          # full SHA, a branch or a tag alike.
+          rm -rf BakaSU
+          git clone --filter=blob:none --no-checkout "$BAKASU_REPO" BakaSU
+          git -C BakaSU checkout -q "$BAKASU_REF"
+
+          BC=$(git -C BakaSU rev-parse HEAD)
+          echo "BAKASU_COMMIT=$BC" >> "$GITHUB_ENV"
+          echo "bakasu commit: $BC"
           ( cd BakaSU && echo "HEAD=$(git rev-parse HEAD)" )
 
           echo "--- UAPI must match the manager APK ---"

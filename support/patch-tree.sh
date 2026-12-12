@@ -29,9 +29,11 @@ note() { echo "==   $*"; }
 PATCH_MAIN="$HERE/susfs-bakasu-r9.patch"
 PATCH_WLAN="$HERE/patches/wlan-debugfs-nonfatal.patch"
 PATCH_AVC="$HERE/patches/susfs-uapi6-avc-stubs.patch"
+PATCH_UIDF="$HERE/patches/susfs-uapi6-uidfilter-stubs.patch"
 [ -f "$PATCH_MAIN" ] || fail "patch file missing: $PATCH_MAIN"
 [ -f "$PATCH_WLAN" ] || fail "patch file missing: $PATCH_WLAN"
 [ -f "$PATCH_AVC" ] || fail "patch file missing: $PATCH_AVC"
+[ -f "$PATCH_UIDF" ] || fail "patch file missing: $PATCH_UIDF"
 
 if grep -q 'is_su_session' fs/exec.c; then
     note "BakaSU patch already applied, skipping"
@@ -56,6 +58,16 @@ if grep -q 'int susfs_add_sus_type' fs/susfs.c 2>/dev/null; then
 else
     note "applying $PATCH_AVC"
     git apply --verbose "$PATCH_AVC" || fail "git apply failed: $PATCH_AVC"
+fi
+
+# BakaSU >= ee6f4c6d9 sends CMD_SUSFS_SET_SUS_PATH_UID_FILTER, which this
+# SUSFS generation neither defines nor implements. The handler's result is
+# discarded by dispatch.c and nothing reads the filter back.
+if grep -q 'susfs_set_sus_path_uid_filter' fs/susfs.c 2>/dev/null; then
+    note "SUSFS UAPI-6 uid-filter stubs already applied, skipping"
+else
+    note "applying $PATCH_UIDF"
+    git apply --verbose "$PATCH_UIDF" || fail "git apply failed: $PATCH_UIDF"
 fi
 
 # ------------------------------------------------------------------

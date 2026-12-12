@@ -1,0 +1,43 @@
+diff --git a/include/linux/susfs_def.h b/include/linux/susfs_def.h
+--- a/include/linux/susfs_def.h
++++ b/include/linux/susfs_def.h
+@@ -33,6 +33,7 @@
+ #define CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING 0x60010
+ #define CMD_SUSFS_ADD_SUS_MAP 0x60020
+ #define CMD_SUSFS_ADD_SUS_MEMFD 0x60030
++#define CMD_SUSFS_SET_SUS_PATH_UID_FILTER 0x60040
+ 
+ #define SUSFS_MAX_LEN_PATHNAME 256 // 256 should address many paths already unless you are doing some strange experimental stuff, then set your own desired length
+ #define SUSFS_FAKE_CMDLINE_OR_BOOTCONFIG_SIZE 8192 // 8192 is enough I guess
+diff --git a/include/linux/susfs.h b/include/linux/susfs.h
+--- a/include/linux/susfs.h
++++ b/include/linux/susfs.h
+@@ -218,6 +218,7 @@
+ #ifdef CONFIG_KSU_SUSFS_SUS_PATH
+ void susfs_add_sus_path(void __user **user_info);
+ void susfs_add_sus_path_loop(void __user **user_info);
++void susfs_set_sus_path_uid_filter(void __user **user_info);
+ #endif
+ 
+ /* sus_mount */
+diff --git a/fs/susfs.c b/fs/susfs.c
+--- a/fs/susfs.c
++++ b/fs/susfs.c
+@@ -139,6 +139,17 @@
+ 		info.err = -EFAULT;
+ 	}
+ 	SUSFS_LOGI("CMD_SUSFS_ADD_SUS_PATH_LOOP -> ret: %d\n", info.err);
++}
++/*
++ * BakaSU UAPI-6 SUS_PATH uid filter.
++ *
++ * dispatch.c calls this for CMD_SUSFS_SET_SUS_PATH_UID_FILTER and discards
++ * the result, and nothing in BakaSU or this tree reads the filter back, so
++ * the request is accepted and dropped. void return matches the sibling
++ * handlers; 0x60040 is unused in susfs_def.h.
++ */
++void susfs_set_sus_path_uid_filter(void __user **user_info)
++{
+ }
+ 
+ static void susfs_run_sus_path_loop(void) {

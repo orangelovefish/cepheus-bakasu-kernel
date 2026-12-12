@@ -165,9 +165,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          BC=$(git ls-remote "$BAKASU_REPO" "refs/tags/$BAKASU_REF^{}" | awk '{print $1}' | head -1)
-          if [ -z "$BC" ]; then
-            BC=$(git ls-remote "$BAKASU_REPO" "$BAKASU_REF" | awk '{print $1}' | head -1)
+          # $BAKASU_REF may be a branch, a tag or a bare commit SHA.
+          # `git ls-remote` only resolves ref names, so a 7-40 char hex
+          # string is taken as the commit id directly.
+          if printf '%s' "$BAKASU_REF" | grep -qxE '[0-9a-fA-F]{7,40}'; then
+            echo "ref looks like a commit id, using it as-is"
+            BC="$BAKASU_REF"
+          else
+            BC=$(git ls-remote "$BAKASU_REPO" "refs/tags/$BAKASU_REF^{}" | awk '{print $1}' | head -1)
+            if [ -z "$BC" ]; then
+              BC=$(git ls-remote "$BAKASU_REPO" "refs/heads/$BAKASU_REF" | awk '{print $1}' | head -1)
+            fi
           fi
           if [ -z "$BC" ]; then
             echo "::error::cannot resolve BakaSU ref $BAKASU_REF"
@@ -181,19 +189,21 @@ jobs:
           rm -rf kernel/drivers/kernelsu
 
           echo "--- clone BakaSU $BAKASU_REF ---"
-          # $BAKASU_REF may be a branch, a tag or a bare commit SHA; the
-          # latter is not accepted by `git clone --branch`, so fall back to
-          # init + fetch when the first attempt fails.
-          if git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU 2>/dev/null; then
-            echo "cloned by ref name"
+          # A bare commit id is not accepted by `git clone --branch`; in that
+          # case fetch it explicitly, deepening once if the server refuses a
+          # shallow fetch of that id.
+          if printf '%s' "$BAKASU_REF" | grep -qxE '[0-9a-fA-F]{7,40}'; then
+            echo "fetching commit $BAKASU_REF directly"
+            rm -rf BakaSU
+            git init -q BakaSU
+            git -C BakaSU remote add origin "$BAKASU_REPO"
+            if ! git -C BakaSU fetch --depth=1 origin "$BAKASU_REF" 2>/dev/null; then
+              echo "shallow fetch refused, fetching full history for that ref"
+              git -C BakaSU fetch origin "$BAKASU_REF"
+            fi
+            git -C BakaSU checkout -q FETCH_HEAD
           else
-            echo "ref is not a branch/tag, fetching by SHA"
-            rm -rf BakaSU BakaSU.tmp
-            git init -q BakaSU.tmp
-            git -C BakaSU.tmp remote add origin "$BAKASU_REPO"
-            git -C BakaSU.tmp fetch --depth=1 origin "$BAKASU_REF"
-            git -C BakaSU.tmp checkout -q FETCH_HEAD
-            mv BakaSU.tmp BakaSU
+            git clone --depth=1 --branch "$BAKASU_REF" "$BAKASU_REPO" BakaSU
           fi
           ( cd BakaSU && echo "HEAD=$(git rev-parse HEAD)" )
 

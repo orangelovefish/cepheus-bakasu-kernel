@@ -38,41 +38,6 @@ index f7a8ee0..85d704a 100644
  		ksu_handle_input_handle_event(&type, &code, &value);
  #endif
  	if (is_event_supported(type, dev->evbit, EV_MAX)) {
-diff --git a/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c b/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
-index da98bb0..fee2e08 100644
---- a/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
-+++ b/drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c
-@@ -35,12 +35,28 @@ struct qdf_debugfs_seq_priv {
- /* entry for root debugfs directory*/
- static qdf_dentry_t qdf_debugfs_root;
- 
-+/*
-+ * debugfs is optional. Android user builds do not mount it, and in 4.14
-+ * debugfs_create_dir() returns NULL when simple_pin_fs() cannot mount the
-+ * filesystem. Treating that as fatal aborts hdd_module_init() and leaves
-+ * the device without wlan0, so absence of debugfs is reported as success
-+ * and all debug nodes are simply never created.
-+ *
-+ * Safe for callers: qdf_debugfs_get_root() may return NULL and every
-+ * consumer feeds it to debugfs_create_dir()/debugfs_create_file(), both of
-+ * which accept a NULL parent and fail gracefully.
-+ */
- QDF_STATUS qdf_debugfs_init(void)
- {
- 	qdf_debugfs_root = debugfs_create_dir(KBUILD_MODNAME, NULL);
- 
--	if (!qdf_debugfs_root)
--		return QDF_STATUS_E_FAILURE;
-+	if (IS_ERR_OR_NULL(qdf_debugfs_root)) {
-+		qdf_debugfs_root = NULL;
-+		QDF_TRACE(QDF_MODULE_ID_QDF, QDF_TRACE_LEVEL_INFO,
-+			  "debugfs unavailable, debug nodes not created");
-+		/* not an error: debugfs is optional on production builds */
-+		return QDF_STATUS_SUCCESS;
-+	}
- 
- 	return QDF_STATUS_SUCCESS;
- }
 diff --git a/fs/exec.c b/fs/exec.c
 index b9b80a2..83e997c 100644
 --- a/fs/exec.c

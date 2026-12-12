@@ -20,14 +20,30 @@ cd "$K"
 fail() { echo "::error::$*"; exit 1; }
 note() { echo "==   $*"; }
 
-PATCH="$HERE/susfs-bakasu-r9.patch"
-[ -f "$PATCH" ] || fail "patch file missing: $PATCH"
+# Two independent patches on purpose:
+#   susfs-bakasu-r9.patch        BakaSU/SUSFS integration (11 files)
+#   patches/wlan-debugfs-nonfatal.patch
+#                                qcacld debugfs tolerance (1 file, WLAN only)
+# Keeping the WLAN fix separate means it can be reverted or rebased without
+# touching the BakaSU baseline.
+PATCH_MAIN="$HERE/susfs-bakasu-r9.patch"
+PATCH_WLAN="$HERE/patches/wlan-debugfs-nonfatal.patch"
+[ -f "$PATCH_MAIN" ] || fail "patch file missing: $PATCH_MAIN"
+[ -f "$PATCH_WLAN" ] || fail "patch file missing: $PATCH_WLAN"
 
-if grep -q 'ksu_handle_vfs_fstat' fs/stat.c && grep -q 'is_su_session' fs/exec.c; then
-    note "tree already patched, skipping apply"
+if grep -q 'is_su_session' fs/exec.c; then
+    note "BakaSU patch already applied, skipping"
 else
-    note "applying $PATCH"
-    git apply --verbose "$PATCH" || fail "git apply failed"
+    note "applying $PATCH_MAIN"
+    git apply --verbose "$PATCH_MAIN" || fail "git apply failed: $PATCH_MAIN"
+fi
+
+if grep -q 'IS_ERR_OR_NULL(qdf_debugfs_root)' \
+        drivers/staging/qca-wifi-host-cmn/qdf/linux/src/qdf_debugfs.c 2>/dev/null; then
+    note "WLAN debugfs patch already applied, skipping"
+else
+    note "applying $PATCH_WLAN"
+    git apply --verbose "$PATCH_WLAN" || fail "git apply failed: $PATCH_WLAN"
 fi
 
 # ------------------------------------------------------------------

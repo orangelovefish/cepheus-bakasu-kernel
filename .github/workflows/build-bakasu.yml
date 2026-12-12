@@ -249,15 +249,25 @@ jobs:
             || echo "::warning::override.config merge returned non-zero"
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -5
 
-          # olddefconfig recomputes defaults and would turn IKCONFIG_PROC back
-          # on while IKCONFIG is selected, so the leak switches are re-forced
-          # after the merge and re-resolved once more.
-          echo "=========== force leak-sealing switches ==========="
-          for sw in IKCONFIG IKCONFIG_PROC DEBUG_INFO DEBUG_KERNEL; do
+          # IKCONFIG/IKCONFIG_PROC are mandatory on Android 17: system_server
+          # hard-checks /proc/config.gz and aborts boot without it
+          # (b/151092221). Re-force them after the merge because
+          # merge_config/olddefconfig can silently drop them.
+          echo "=========== force Android 17 boot-critical switches ==========="
+          scripts/config --file out/.config --enable IKCONFIG --enable IKCONFIG_PROC
+          for sw in DEBUG_INFO DEBUG_KERNEL; do
             scripts/config --file out/.config --disable "$sw"
           done
           make O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig 2>&1 | tail -3
-          for sw in IKCONFIG IKCONFIG_PROC DEBUG_INFO; do
+
+          echo "=========== hard assert: boot-critical options ==========="
+          grep -q "^CONFIG_IKCONFIG=y$" out/.config \
+            || { echo "::error::CONFIG_IKCONFIG is not enabled (A17 will not boot)"; exit 1; }
+          grep -q "^CONFIG_IKCONFIG_PROC=y$" out/.config \
+            || { echo "::error::CONFIG_IKCONFIG_PROC is not enabled (A17 will not boot)"; exit 1; }
+          echo "OK  CONFIG_IKCONFIG = y"
+          echo "OK  CONFIG_IKCONFIG_PROC = y"
+          for sw in DEBUG_INFO; do
             if grep -q "^CONFIG_$sw=y" out/.config; then
               echo "::error::CONFIG_$sw came back as =y after olddefconfig"
               exit 1
@@ -338,11 +348,9 @@ jobs:
           assert_n CONFIG_KSU_SUSFS_ENABLE_LOG
           assert_n CONFIG_DEBUG_INFO
 
-          echo "=== leak sealing ==="
-          if grep -q '^CONFIG_IKCONFIG_PROC=y' out/.config; then
-            fail "CONFIG_IKCONFIG_PROC must be off (/proc/config.gz exposes CONFIG_KSU)"
-          fi
-          echo "OK  CONFIG_IKCONFIG_PROC = off"
+          echo "=== Android 17 boot-critical: /proc/config.gz ==="
+          assert_y CONFIG_IKCONFIG
+          assert_y CONFIG_IKCONFIG_PROC
 
           echo "=== no SukiSU leftovers ==="
           if grep -rqi 'SukiSU' drivers/kernelsu/core/init.c 2>/dev/null; then
@@ -510,16 +518,17 @@ jobs:
           fi
           echo "OK  no runner fingerprint in Image.gz"
 
-          echo "--- leak check: config blob must be absent ---"
-          if gzip -dc "$OUT/Image.gz" | strings | grep -q 'CONFIG_KSU_SUSFS_SUS_PATH=y'; then
-            if grep -q '^CONFIG_IKCONFIG_PROC=y' "$OUT/kernel.config"; then
-              echo "::error::config blob embedded and proc-exposed"
-              exit 1
-            fi
-            echo "OK  config blob embedded but /proc/config.gz disabled"
-          else
-            echo "OK  no config blob in image"
+          echo "--- boot-critical: config blob MUST be embedded and proc-exposed ---"
+          if ! gzip -dc "$OUT/Image.gz" | strings | grep -q 'CONFIG_KSU_SUSFS_SUS_PATH'; then
+            echo "::error::no config blob in Image.gz - Android 17 system_server will abort at boot"
+            exit 1
           fi
+          if ! grep -q '^CONFIG_IKCONFIG_PROC=y' "$OUT/kernel.config"; then
+            echo "::error::IKCONFIG_PROC is not =y - /proc/config.gz will be missing"
+            exit 1
+          fi
+          echo "OK  config blob embedded and /proc/config.gz enabled (A17 requirement)"
+          echo "NOTE: CONFIG_KSU* is readable via /proc/config.gz by design on A17"
 
           echo "--- version string ---"
           gzip -dc "$OUT/Image.gz" | strings | grep -oE 'Linux version 4\.14\.[0-9]+[^ ]*' | head -2 || true
@@ -623,7 +632,7 @@ jobs:
             "- target: $ANDROID_TARGET" \
             "- SUSFS on: SUS_PATH, SUS_KSTAT, SPOOF_UNAME, SPOOF_CMDLINE, HIDE_SYMBOLS, SUS_MAP, OPEN_REDIRECT" \
             "- SUSFS off: SUS_MOUNT (vfsmount risk), SUS_MEMFD, ENABLE_LOG" \
-            "- leaks sealed: /proc/config.gz off, DEBUG_INFO off, ksu LSM name filtered" \
+            "- A17 boot: /proc/config.gz ENABLED (system_server b/151092221); DEBUG_INFO off; ksu LSM name filtered" \
             "" \
             "Flash the .zip in a custom recovery. Only Image.gz is shipped;" \
             "dtbo is left untouched." \
@@ -645,6 +654,6 @@ jobs:
             "" \
             "- kernel: \`$KERNEL_REF\` @ \`$KERNEL_COMMIT\`" \
             "- BakaSU: \`$BAKASU_REF\` @ \`$BAKASU_COMMIT\` (SUSFS inline hook)" \
-            "- disabled: SUS_MOUNT / SUS_MEMFD / DEBUG_INFO / IKCONFIG_PROC / SUSFS log" \
+            "- disabled: SUS_MOUNT / SUS_MEMFD / DEBUG_INFO / SUSFS log" \
             "- result: \`${{ job.status }}\`" \
             >> "$GITHUB_STEP_SUMMARY"

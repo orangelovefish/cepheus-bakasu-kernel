@@ -326,6 +326,38 @@ jobs:
             echo "OK  $1 = off"
           }
 
+          echo "=== r25: debug spinlock / preempt must be off ==="
+          # r24 实测这些项全部为 y，导致 Wi-Fi 连接 49 秒后
+          #   BUG: spinlock bad magic  +  Causing a watchdog bite!
+          # CONFIG_DEBUG_KERNEL 无法关闭（EXPERT/EMBEDDED select），故逐项断言。
+          for sw in \
+              DEBUG_SPINLOCK \
+              DEBUG_SPINLOCK_BITE_ON_BUG \
+              DEBUG_SPINLOCK_PANIC_ON_BUG \
+              DEBUG_MUTEXES \
+              DEBUG_PREEMPT \
+              DEBUG_ATOMIC_SLEEP \
+              DEBUG_LIST \
+              DEBUG_OBJECTS \
+              DEBUG_OBJECTS_FREE \
+              DEBUG_OBJECTS_TIMERS \
+              DEBUG_OBJECTS_WORK \
+              DEBUG_OBJECTS_PERCPU_COUNTER \
+              PREEMPTIRQ_EVENTS \
+              PREEMPT_TRACER \
+              BUG_ON_DATA_CORRUPTION \
+              SLUB_DEBUG_ON \
+              SLUB_DEBUG_PANIC_ON \
+              DEBUG_INFO ; do
+            assert_n CONFIG_$sw
+          done
+
+          echo "=== r25: qcacld debug cppflags stripped ==="
+          grep -q 'filter-out -DMEMORY_DEBUG' drivers/staging/qcacld-3.0/Kbuild \
+            || fail "qcacld Kbuild lacks the r25 cppflags filter"
+          echo "OK  qcacld Kbuild filters -DMEMORY_DEBUG/-DTIMER_MANAGER/-DPANIC_ON_BUG"
+
+
           echo "=== required =y ==="
           assert_y CONFIG_KSU
           assert_y CONFIG_KSU_SUSFS

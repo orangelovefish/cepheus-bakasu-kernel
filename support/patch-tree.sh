@@ -297,4 +297,33 @@ if grep -rn 'CONFIG_KSU_MANUAL_HOOK' fs/open.c fs/stat.c fs/exec.c \
 fi
 note "no manual-hook guards in hooked files"
 
+# ---- r25: 滤除 qcacld 的编译期调试宏 --------------------------------
+# r24 实机 dmesg 开头：
+#   wlan: Loading driver v5.2.022.12B +TIMER_MANAGER +MEMORY_DEBUG +PANIC_ON_BUG
+# 该横幅由 core/hdd/src/wlan_hdd_main.c:201-216 的
+#   #ifdef TIMER_MANAGER / MEMORY_DEBUG / PANIC_ON_BUG
+# 三段拼接而成，证明这三个宏在 r24 中确实被定义。它们不受 .config 控制：
+#   Kbuild:2437  ifeq ($(CONFIG_LEAK_DETECTION), y)  -> -DMEMORY_DEBUG
+#                                                    -> -DTIMER_MANAGER
+#   Kbuild:2521  cppflags-$(PANIC_ON_BUG)            -> -DPANIC_ON_BUG
+# 因此 override.config 关不掉它们，只能在 Kbuild 侧滤除。
+#
+# Kbuild:3305 只有一处消费：KBUILD_CPPFLAGS += $(cppflags-y)
+# 在文件末尾追加 filter-out 即可精确剔除这三个宏，其余调试旗标保持原样。
+# 关键风险：PANIC_ON_BUG 会让驱动每一条 QDF_BUG 断言变成 panic，
+#           属独立于采样锁之外的第二条重启通路，必须一并关掉。
+QD_KBLD="drivers/staging/qcacld-3.0/Kbuild"
+if [ -f "$QD_KBLD" ]; then
+    grep -q 'r25: strip qcacld debug cppflags' "$QD_KBLD" || cat >> "$QD_KBLD" <<'KBEOF'
+
+# r25: strip qcacld debug cppflags that turn diagnostics into panics
+KBUILD_CPPFLAGS := $(filter-out -DMEMORY_DEBUG -DTIMER_MANAGER -DPANIC_ON_BUG,$(KBUILD_CPPFLAGS))
+KBEOF
+    grep -q 'filter-out -DMEMORY_DEBUG' "$QD_KBLD" \
+        || fail "r25 cppflags strip not applied to $QD_KBLD"
+    note "qcacld debug cppflags stripped (MEMORY_DEBUG/TIMER_MANAGER/PANIC_ON_BUG)"
+else
+    fail "$QD_KBLD missing"
+fi
+
 echo "== tree patching OK"

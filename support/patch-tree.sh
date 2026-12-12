@@ -28,8 +28,10 @@ note() { echo "==   $*"; }
 # touching the BakaSU baseline.
 PATCH_MAIN="$HERE/susfs-bakasu-r9.patch"
 PATCH_WLAN="$HERE/patches/wlan-debugfs-nonfatal.patch"
+PATCH_AVC="$HERE/patches/susfs-uapi6-avc-stubs.patch"
 [ -f "$PATCH_MAIN" ] || fail "patch file missing: $PATCH_MAIN"
 [ -f "$PATCH_WLAN" ] || fail "patch file missing: $PATCH_WLAN"
+[ -f "$PATCH_AVC" ] || fail "patch file missing: $PATCH_AVC"
 
 if grep -q 'is_su_session' fs/exec.c; then
     note "BakaSU patch already applied, skipping"
@@ -44,6 +46,16 @@ if grep -q 'IS_ERR_OR_NULL(qdf_debugfs_root)' \
 else
     note "applying $PATCH_WLAN"
     git apply --verbose "$PATCH_WLAN" || fail "git apply failed: $PATCH_WLAN"
+fi
+
+# BakaSU >= ee6f4c6d9 records AVC rules it never reads back; this tree's
+# SUSFS generation has no such helpers, so two no-op stubs keep the link
+# intact without adding allocations on the policy-load path.
+if grep -q 'int susfs_add_sus_type' fs/susfs.c 2>/dev/null; then
+    note "SUSFS UAPI-6 AVC stubs already applied, skipping"
+else
+    note "applying $PATCH_AVC"
+    git apply --verbose "$PATCH_AVC" || fail "git apply failed: $PATCH_AVC"
 fi
 
 # ------------------------------------------------------------------

@@ -3,7 +3,7 @@
 # Linux 4.14.357-openela (non-GKI) + BakaSU main (UAPI 6) + SUSFS
 #
 #   kernel base : OxygenNG/android_kernel_xiaomi_sm8150 @ oxygenng/uwu-a17
-#   root        : Baka-SU/BakaSU @ ee6f4c6d9 (UAPI 6, driver >= 35304)
+#   root        : Baka-SU/BakaSU @ 963810b7a1 (UAPI 6, driver >= 35305)
 #   hook mode   : CONFIG_KSU_SUSFS (inline), manual hook disabled
 #   SUSFS       : v2.3.0 already in-tree; gaps closed by support/*.patch
 #
@@ -22,7 +22,7 @@ on:
       bakasu_ref:
         description: 'BakaSU ref (must match the manager APK UAPI)'
         required: false
-        default: 'ee6f4c6d9'
+        default: '963810b7a1'
       extra_kcflags:
         description: 'Extra KCFLAGS (leave empty if unsure)'
         required: false
@@ -35,7 +35,7 @@ env:
   KERNEL_REPO: 'https://github.com/OxygenNG/android_kernel_xiaomi_sm8150.git'
   KERNEL_REF: ${{ github.event.inputs.kernel_ref || 'oxygenng/uwu-a17' }}
   BAKASU_REPO: 'https://github.com/Baka-SU/BakaSU.git'
-  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || 'ee6f4c6d9' }}
+  BAKASU_REF: ${{ github.event.inputs.bakasu_ref || '963810b7a1' }}
   AK3_REPO: 'https://github.com/osm0sis/AnyKernel3.git'
   AOSP_CLANG_URL: 'https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/refs/heads/main/clang-r530567.tar.gz'
   DEVICE_CODENAME: 'cepheus'
@@ -257,7 +257,7 @@ jobs:
           # merge_config/olddefconfig can silently drop them.
           echo "=========== force Android 17 boot-critical switches ==========="
           scripts/config --file out/.config --enable IKCONFIG --enable IKCONFIG_PROC
-          # BakaSU >= ee6f4c6d9 defaults this to y, but the 4.14 tree has no
+          # BakaSU (>= 963810b7a1) defaults this to y, but the 4.14 tree has no
           # implementation and susfs_def.h does not define the command id, so
           # dispatch.c would fail to compile. Force it off after olddefconfig.
           scripts/config --file out/.config --disable KSU_SUSFS_PRIORITY_UID_FILTER
@@ -375,13 +375,13 @@ jobs:
           assert_y CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS
           assert_y CONFIG_KSU_SUSFS_SUS_MAP
           assert_y CONFIG_KSU_SUSFS_OPEN_REDIRECT
+          assert_y CONFIG_KSU_SUSFS_SUS_MOUNT
 
           echo "=== stability: these MUST be off ==="
           assert_n CONFIG_KSU_MANUAL_HOOK
           assert_n CONFIG_KSU_TRACEPOINT_HOOK
           assert_n CONFIG_KSU_DEBUG
           assert_n CONFIG_KSU_MULTI_MANAGER_SUPPORT
-          assert_n CONFIG_KSU_SUSFS_SUS_MOUNT
           assert_n CONFIG_KSU_SUSFS_SUS_MEMFD
           assert_n CONFIG_KSU_SUSFS_ENABLE_LOG
           assert_n CONFIG_DEBUG_INFO
@@ -390,6 +390,25 @@ jobs:
           echo "=== Android 17 boot-critical: /proc/config.gz ==="
           assert_y CONFIG_IKCONFIG
           assert_y CONFIG_IKCONFIG_PROC
+
+          echo "=== r26: net / tc / congestion / ramdisk / zram / pstore ==="
+          assert_y CONFIG_TCP_CONG_ADVANCED
+          assert_y CONFIG_TCP_CONG_BBR
+          assert_y CONFIG_NET_SCH_FQ
+          assert_y CONFIG_NET_SCH_FQ_CODEL
+          assert_y CONFIG_NET_SCH_HTB
+          assert_y CONFIG_NET_SCH_TBF
+          assert_y CONFIG_NET_SCH_INGRESS
+          assert_y CONFIG_NET_CLS_U32
+          assert_y CONFIG_NET_CLS_ACT
+          assert_y CONFIG_NETFILTER_XT_MATCH_HASHLIMIT
+          assert_y CONFIG_RD_LZ4
+          assert_y CONFIG_CRYPTO_LZ4
+          assert_y CONFIG_CRYPTO_ZSTD
+          assert_y CONFIG_PSTORE
+          assert_y CONFIG_PSTORE_RAM
+          assert_y CONFIG_PSTORE_CONSOLE
+          assert_n CONFIG_LOCALVERSION_AUTO
 
           echo "=== no SukiSU leftovers ==="
           if grep -rqi 'SukiSU' drivers/kernelsu/core/init.c 2>/dev/null; then
@@ -677,8 +696,8 @@ jobs:
             "- root: BakaSU @ $BAKASU_REF ($BAKASU_COMMIT), SUSFS inline hook" \
             "- manager: ReSukiSU v4.2.0-rc3 (UAPI $UAPI)" \
             "- target: $ANDROID_TARGET" \
-            "- SUSFS on: SUS_PATH, SUS_KSTAT, SPOOF_UNAME, SPOOF_CMDLINE, HIDE_SYMBOLS, SUS_MAP, OPEN_REDIRECT" \
-            "- SUSFS off: SUS_MOUNT (vfsmount risk), SUS_MEMFD, ENABLE_LOG" \
+            "- SUSFS on: SUS_PATH, SUS_MOUNT, SUS_KSTAT, SPOOF_UNAME, SPOOF_CMDLINE, HIDE_SYMBOLS, SUS_MAP, OPEN_REDIRECT" \
+            "- SUSFS off: SUS_MEMFD, ENABLE_LOG (TRY_UMOUNT is not a BakaSU Kconfig symbol)" \
             "- A17 boot: /proc/config.gz ENABLED (system_server b/151092221); DEBUG_INFO off; ksu LSM name filtered" \
             "" \
             "Flash the .zip in a custom recovery. Only Image.gz is shipped;" \
@@ -701,6 +720,6 @@ jobs:
             "" \
             "- kernel: \`$KERNEL_REF\` @ \`$KERNEL_COMMIT\`" \
             "- BakaSU: \`$BAKASU_REF\` @ \`$BAKASU_COMMIT\` (SUSFS inline hook)" \
-            "- disabled: SUS_MOUNT / SUS_MEMFD / DEBUG_INFO / SUSFS log" \
+            "- disabled: SUS_MEMFD / DEBUG_INFO / SUSFS log" \
             "- result: \`${{ job.status }}\`" \
             >> "$GITHUB_STEP_SUMMARY"
